@@ -10,6 +10,9 @@ export const RE_GUIA = /^AE-\d{6}$/;
 export const RE_CODIGO_RASTREO = /^[A-F0-9]{12}$/;
 const RE_TELEFONO = /^\d{7,15}$/;
 
+// UUID válido (formato xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx)
+export const RE_UUID = /^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$/;
+
 export const hoyISO = (): string => new Date().toLocaleDateString('en-CA', { timeZone: 'America/La_Paz' });
 
 // ---------- Filtros al escribir (devuelven el valor que se muestra) ----------
@@ -169,4 +172,11 @@ export function decimalNoNegativo(etiqueta: string) {
     .min(1, 'Este campo es obligatorio.')
     .regex(/^\d+(\.\d{1,2})?$/, `${etiqueta} debe ser un número (no negativo) con hasta 2 decimales.`)
     .refine((v) => !(Number(v) > 99999999.99), `${etiqueta} es demasiado grande.`);
+}
+
+// Sanitiza un valor UUID: lo devuelve si es válido, o null si está vacío/inválido.
+// Evita el error 22P02 de PostgreSQL al enviar strings vacíos en columnas uuid.
+export function sanitizarUuid(valor: string | null | undefined): string | null {
+  if (!valor || typeof valor !== 'string') return null;
+  return RE_UUID.test(valor.trim()) ? valor.trim() : null;
 }

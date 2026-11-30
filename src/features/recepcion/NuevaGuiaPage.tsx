@@ -22,6 +22,7 @@ import {
   filtrarDigitos,
   filtrarEntero,
   filtrarNombre,
+  sanitizarUuid,
   telefonoOpcionalSchema,
 } from '@/lib/validacion';
 import { formatearMonto, nombreCompleto } from '@/lib/formato';
@@ -56,11 +57,13 @@ export default function NuevaGuiaPage() {
   });
 
   const onSubmit = async (v: GuiaValores) => {
-    if (!recintoId) return;
+    const recintoLimpio = sanitizarUuid(recintoId);
+    const clienteLimpio = sanitizarUuid(cliente?.id);
+    if (!recintoLimpio) return;
     try {
       const guia = await crear.mutateAsync({
-        recinto_id: recintoId,
-        cliente_id: cliente?.id ?? null,
+        recinto_id: recintoLimpio,
+        cliente_id: clienteLimpio,
         remitente: v.remitente,
         destinatario: v.destinatario,
         telefono_destinatario: v.telefono || null,

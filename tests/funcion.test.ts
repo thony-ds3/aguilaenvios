@@ -21,7 +21,7 @@ describe('crear-usuario · CORS', () => {
   it('rechaza el origen no autorizado antes de leer la sesión o el cuerpo', () => {
     const rechazo = cuerpoServe.indexOf('Origen no autorizado');
     expect(rechazo).toBeLessThan(cuerpoServe.indexOf("req.headers.get('Authorization')"));
-    expect(rechazo).toBeLessThan(cuerpoServe.indexOf('await req.json()'));
+    expect(rechazo).toBeLessThan(cuerpoServe.indexOf('await req.text()'));
   });
 
   it('sigue validando la sesión dentro de la función (verify_jwt desactivado en la pasarela)', () => {
