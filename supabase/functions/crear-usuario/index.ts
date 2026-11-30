@@ -289,11 +289,27 @@ Deno.serve(async (req: Request): Promise<Response> => {
   };
 
   // 4) Datos del usuario nuevo (se validan otra vez en el servidor)
+  //    Se lee como texto primero porque req.json() falla si el Content-Type
+  //    no es application/json (por ejemplo, si el cliente envía form-data por error).
+  let cuerpoTexto = '';
+  try {
+    cuerpoTexto = await req.text();
+  } catch {
+    return responder(400, { error: 'No se pudo leer el cuerpo de la solicitud.' }, origen);
+  }
+
   let cuerpo: Record<string, unknown>;
   try {
-    cuerpo = (await req.json()) as Record<string, unknown>;
+    cuerpo = JSON.parse(cuerpoTexto) as Record<string, unknown>;
   } catch {
-    return responder(400, { error: 'Los datos enviados no son válidos.' }, origen);
+    const contentType = req.headers.get('content-type') ?? 'no especificado';
+    return responder(
+      400,
+      {
+        error: `El cuerpo debe ser JSON válido (Content-Type: application/json). Recibido: ${contentType}.`,
+      },
+      origen,
+    );
   }
   const nombres = texto(cuerpo.nombres);
   const apellidos = texto(cuerpo.apellidos);
