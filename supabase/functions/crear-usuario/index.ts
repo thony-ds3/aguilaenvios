@@ -1,3 +1,4 @@
+// @ts-nocheck
 // [BE] Edge Function (Deno) · crear-usuario
 // Crea una cuenta y le asigna rol y recinto. Usa la clave secreta SOLO en el servidor.
 // Quién puede llamarla:
