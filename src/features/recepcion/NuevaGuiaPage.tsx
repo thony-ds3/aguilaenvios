@@ -59,7 +59,15 @@ export default function NuevaGuiaPage() {
   const onSubmit = async (v: GuiaValores) => {
     const recintoLimpio = sanitizarUuid(recintoId);
     const clienteLimpio = sanitizarUuid(cliente?.id);
-    if (!recintoLimpio) return;
+    if (!recintoLimpio) {
+      console.error('[NuevaGuia] recinto_id inválido:', recintoId);
+      return;
+    }
+    console.log('[NuevaGuia] Enviando:', {
+      recinto_id: recintoLimpio,
+      cliente_id: clienteLimpio,
+      tieneCliente: Boolean(clienteLimpio),
+    });
     try {
       const guia = await crear.mutateAsync({
         recinto_id: recintoLimpio,

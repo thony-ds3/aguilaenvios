@@ -82,8 +82,21 @@ export function useCrearGuia() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (guia: NuevaGuia) => {
+      console.log('[useCrearGuia] Insertando:', {
+        recinto_id: guia.recinto_id,
+        cliente_id: guia.cliente_id,
+        tieneCliente: Boolean(guia.cliente_id),
+      });
       const { data, error } = await supabase.from('guias').insert(guia).select('*').single();
-      if (error) throw new Error(traducirError(error));
+      if (error) {
+        console.error('[useCrearGuia] Error PostgreSQL:', {
+          code: error.code,
+          message: error.message,
+          details: error.details,
+          hint: error.hint,
+        });
+        throw new Error(traducirError(error));
+      }
       return data as Guia;
     },
     onSuccess: () => qc.invalidateQueries({ queryKey: ['guias'] }),
