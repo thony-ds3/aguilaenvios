@@ -362,11 +362,32 @@ Deno.serve(async (req: Request): Promise<Response> => {
   });
   if (errorCrear || !creado.user) {
     const mensaje = errorCrear?.message ?? '';
-    console.error('crear usuario', errorCrear?.code, errorCrear?.status, mensaje);
+    const status = errorCrear?.status ?? 500;
+    console.error('crear usuario', {
+      code: errorCrear?.code,
+      status,
+      message: mensaje,
+      detalle: errorCrear?.details ?? errorCrear?.hint ?? 'sin detalle',
+    });
+
     if (/already|registered|exists/i.test(mensaje)) {
       return responder(409, { error: 'Ya existe una cuenta con este correo.' }, origen);
     }
-    return responder(400, { error: `No se pudo crear la cuenta: ${mensaje || 'revisa el correo y la contraseña.'}` }, origen);
+    if (/invalid/i.test(mensaje) || /password/i.test(mensaje)) {
+      return responder(400, { error: `No se pudo crear la cuenta: ${mensaje}. Verifica que la contraseña tenga al menos 10 caracteres con letras y números.` }, origen);
+    }
+    // Error 500 de Supabase Auth: generalmente es problema de clave secreta o configuración de Auth.
+    return responder(
+      status,
+      {
+        error: `Error de Supabase Auth al crear la cuenta (${status}): ${mensaje || 'Database error creating new user'}`,
+        sugerencia:
+          status >= 500
+            ? 'Verifica que AE_SECRET_KEY esté configurada correctamente (clave sb_secret_...) y que tenga permisos de service_role.'
+            : 'Revisa los datos enviados e inténtalo de nuevo.',
+      },
+      origen,
+    );
   }
 
   // 7) Asignar nombre, teléfono, rol y recinto con UPSERT.
