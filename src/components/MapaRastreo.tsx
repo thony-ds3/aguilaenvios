@@ -4,7 +4,7 @@
 import { useEffect } from 'react';
 import { MapContainer, Marker, TileLayer, useMap } from 'react-leaflet';
 import { divIcon, latLngBounds } from 'leaflet';
-import { ATRIBUCION, MOSAICOS } from '@/components/Mapas';
+import { TIPOS_MAPA, type TipoMapa } from '@/components/Mapas';
 
 const icono = divIcon({
   className: '',
@@ -48,12 +48,15 @@ export function MapaRastreo({
   lng,
   etiqueta,
   destino,
+  tipoMapa = 'osm',
 }: {
   lat: number;
   lng: number;
   etiqueta: string;
   destino?: { lat: number; lng: number } | null;
+  tipoMapa?: TipoMapa;
 }) {
+  const proveedor = TIPOS_MAPA[tipoMapa];
   const textoDestino = destino ? ' El marcador oscuro es el punto de entrega.' : '';
   return (
     <div
@@ -62,7 +65,7 @@ export function MapaRastreo({
       className="isolate h-64 w-full overflow-hidden rounded-[16px] border border-line"
     >
       <MapContainer center={[lat, lng]} zoom={15} scrollWheelZoom={false} className="h-full w-full">
-        <TileLayer url={MOSAICOS} attribution={ATRIBUCION} />
+        <TileLayer url={proveedor.url} attribution={proveedor.attribution} />
         {destino ? <Marker position={[destino.lat, destino.lng]} icon={iconoDestino} /> : null}
         <Marker position={[lat, lng]} icon={icono} />
         <Seguir lat={lat} lng={lng} destino={destino} />

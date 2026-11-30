@@ -14,6 +14,7 @@ import {
   useAtenderSolicitudes,
   useMarcarSolicitudVista,
   useSolicitudesChofer,
+  useUbicacionesClientes,
 } from '@/hooks/useSolicitudes';
 import { MODO_PRUEBA, RUTA_PRUEBA, useUbicacion, type Punto } from '@/hooks/useUbicacion';
 import { useChoferes, useConfirmarEntrega, useParadas, useViajeDelChofer, useViajes } from '@/hooks/useViaje';
@@ -78,6 +79,8 @@ function RutaChofer() {
   const atendiendoRef = useRef(false);
 
   const lista = paradas.data ?? [];
+  const idsClientes = lista.map((p) => p.guia_id).filter((id): id is string => id !== null && id !== undefined);
+  const ubicacionesClientes = useUbicacionesClientes(idsClientes);
   const pendientes = lista.filter((p) => p.estado !== 'entregada');
   const puntos = puntosDe(lista);
   const proxima = pendientes[0] ?? null;
@@ -324,7 +327,12 @@ function RutaChofer() {
               <MapaParadas
                 paradas={puntos}
                 chofer={gps.posicion}
-                descripcion={`Mapa de la ruta con ${puntos.length} parada(s) marcada(s)${gps.posicion ? ' y tu posición actual' : ''}.`}
+                clientes={ubicacionesClientes.data?.map((c) => ({
+                  lat: c.lat,
+                  lng: c.lng,
+                  guia_id: c.guia_id as string,
+                }))}
+                descripcion={`Mapa de la ruta con ${puntos.length} parada(s) marcada(s)${gps.posicion ? ' y tu posición actual' : ''}${ubicacionesClientes.data?.length ? ' y ubicación de cliente(s)' : ''}.`}
               />
             ) : lista.length > 0 ? (
               <p className="text-sm text-ink-2">Las paradas no tienen punto en el mapa; usa la dirección de cada una.</p>

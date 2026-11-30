@@ -79,6 +79,15 @@ export interface Ubicacion {
   actualizado: string;
 }
 
+// Migración 014: última ubicación conocida del cliente (una fila por cliente).
+export interface UbicacionCliente {
+  cliente_id: string;
+  lat: number;
+  lng: number;
+  actualizado: string;
+  guia_id: string | null;
+}
+
 // Migración 012: aviso del cliente para que el chófer comparta su ubicación.
 export type EstadoSolicitudUbicacion = 'pendiente' | 'vista' | 'atendida' | 'expirada' | 'cancelada';
 

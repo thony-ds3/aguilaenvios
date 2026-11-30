@@ -13,6 +13,33 @@ export const ATRIBUCION: string =
   import.meta.env.VITE_TILES_ATTRIBUTION ??
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 
+// Proveedores de mosaicos disponibles para el selector de tipo de mapa.
+// Los valores son URLs de Leaflet TileLayer con el atribución correspondiente.
+export type TipoMapa = 'osm' | 'satellite' | 'carto';
+
+export const TIPOS_MAPA: Record<
+  TipoMapa,
+  { label: string; url: string; attribution: string }
+> = {
+  osm: {
+    label: 'Estándar',
+    url: 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+    attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>',
+  },
+  satellite: {
+    label: 'Satélite',
+    url: 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}',
+    attribution:
+      '&copy; <a href="https://www.esri.com/">Esri</a>, <a href="https://www.maxar.com/">Maxar</a>',
+  },
+  carto: {
+    label: 'Claro',
+    url: 'https://{s}.basemaps.cartocdn.com/light_all/{z}/{x}/{y}{r}.png',
+    attribution:
+      '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> &copy; <a href="https://carto.com/attributions">CARTO</a>',
+  },
+};
+
 const iconoChofer = divIcon({
   className: '',
   html: '<div style="width:22px;height:22px;border-radius:50%;background:#C84E00;border:4px solid #fff;box-shadow:0 0 0 4px rgba(242,106,27,.45)"></div>',
@@ -61,28 +88,44 @@ function Encuadrar({ puntos, firma }: { puntos: [number, number][]; firma: strin
   return null;
 }
 
+const iconoCliente = divIcon({
+  className: '',
+  html: '<div style="width:22px;height:22px;border-radius:50%;background:#1F1A17;border:4px solid #fff;box-shadow:0 0 0 4px rgba(31,26,23,.3)"></div>',
+  iconSize: [22, 22],
+  iconAnchor: [11, 11],
+});
+
 export function MapaParadas({
   paradas,
   chofer,
+  clientes,
   descripcion,
+  tipoMapa = 'osm',
 }: {
   paradas: PuntoParada[];
   chofer: { lat: number; lng: number } | null;
+  clientes?: { lat: number; lng: number; guia_id: string }[];
   descripcion: string;
+  tipoMapa?: TipoMapa;
 }) {
+  const proveedor = TIPOS_MAPA[tipoMapa];
   const puntos: [number, number][] = paradas.map((p) => [p.lat, p.lng]);
   if (chofer) puntos.push([chofer.lat, chofer.lng]);
-  const firma = `${paradas.map((p) => `${p.lat},${p.lng}`).join('|')}#${chofer ? 'chofer' : ''}`;
+  clientes?.forEach((c) => puntos.push([c.lat, c.lng]));
+  const firma = `${paradas.map((p) => `${p.lat},${p.lng}`).join('|')}#${chofer ? 'chofer' : ''}#${clientes?.length ?? 0}`;
   const centro: [number, number] = puntos[0] ?? CENTRO_LA_PAZ;
 
   return (
     <div role="img" aria-label={descripcion} className="isolate h-72 w-full overflow-hidden rounded-[16px] border border-line">
       <MapContainer center={centro} zoom={14} scrollWheelZoom={false} className="h-full w-full">
-        <TileLayer url={MOSAICOS} attribution={ATRIBUCION} />
+        <TileLayer url={proveedor.url} attribution={proveedor.attribution} />
         {paradas.map((p) => (
           <Marker key={p.id} position={[p.lat, p.lng]} icon={iconoParada(p.numero, p.entregada)} />
         ))}
         {chofer ? <Marker position={[chofer.lat, chofer.lng]} icon={iconoChofer} /> : null}
+        {clientes?.map((c) => (
+          <Marker key={c.guia_id} position={[c.lat, c.lng]} icon={iconoCliente} />
+        ))}
         <Encuadrar puntos={puntos} firma={firma} />
       </MapContainer>
     </div>
@@ -120,6 +163,32 @@ export function MapaSelector({
         <CapturarClic onCambio={onCambio} />
         {valor ? <Marker position={[valor.lat, valor.lng]} icon={iconoDestino} /> : null}
       </MapContainer>
+    </div>
+  );
+}
+
+// Selector de tipo de mapa (estándar / satélite / claro)
+export function SelectorTipoMapa({
+  tipoMapa,
+  onCambio,
+}: {
+  tipoMapa: TipoMapa;
+  onCambio: (tipo: TipoMapa) => void;
+}) {
+  return (
+    <div className="flex items-center gap-2 rounded-[14px] border border-line bg-white p-2">
+      <span className="text-xs font-bold text-ink-2">Mapa:</span>
+      <select
+        value={tipoMapa}
+        onChange={(e) => onCambio(e.target.value as TipoMapa)}
+        className="text-xs bg-transparent border-none focus:ring-0 px-2 py-1.5 text-ink cursor-pointer"
+      >
+        {Object.entries(TIPOS_MAPA).map(([clave, info]) => (
+          <option key={clave} value={clave as TipoMapa}>
+            {info.label}
+          </option>
+        ))}
+      </select>
     </div>
   );
 }

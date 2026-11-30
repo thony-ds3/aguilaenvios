@@ -15,11 +15,12 @@ Pasos que se hacen una sola vez en el panel de Supabase y con la CLI. Nada de es
 9. `migrations/009_blindar_privilegios.sql`: **obligatoria**. Triggers que impiden que un cliente se cambie el `rol` en `perfiles`, que un chófer reporte la ubicación de otro, que se reasignen viajes ajenos y que un cliente registre pagos, aunque una política RLS sea demasiado amplia.
 10. `migrations/010_realtime_y_politicas.sql`: **obligatoria para GPS y tiempo real**. Publica `guias`, `viajes` y `ubicaciones` en `supabase_realtime`, activa `replica identity full`, agrega políticas de lectura estrechas para cliente/chófer y pone las vistas `resumen_cliente` y `paradas_chofer` en `security_invoker = true`.
 11. `migrations/011_perfil_automatico.sql`: **obligatoria**. Recrea `handle_new_user` (alta automática de perfil) y crea `reparar_mi_perfil()`, que la app llama si una cuenta quedó sin perfil.
-12. `migrations/012_correcciones_y_solicitudes.sql`: **obligatoria**. Numeración robusta de guías, índice único de `ubicaciones(chofer_id)` y tabla `solicitudes_ubicacion` (el cliente pide al chófer que comparta su GPS). La app ya usa esta tabla.
-13. `migrations/013_cierre_proyecto.sql`: **[BE · BASE DE DATOS] versión 1.1, obligatoria para las funciones nuevas**. Ubicación opcional del recinto (`recintos.lat/lng`), historial de posiciones del chófer con retención de 30 días, RPC `eta_mi_guia` (hora estimada para el cliente) e `indicadores_gestion` (pantalla Indicadores).
-14. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
+12. `migrations/012_correcciones_y_solicitudes.sql`: **obligatoria**. Numeración robusta de guías (secuencia + trigger `BEFORE INSERT`), índice único de `ubicaciones(chofer_id)` y tabla `solicitudes_ubicacion` (el cliente pide al chófer que comparta su GPS). Corrige el error 400 al crear la segunda guía.
+13. `migrations/013_cierre_proyecto.sql`: **[BE · BASE DE DATOS] versión 1.1, obligatoria para las funciones nuevas**. Ubicación opcional del recinto (`recintos.lat/lng`), historial de posiciones del chófer con retención de 30 días, función `distancia_km`, RPC `eta_mi_guia` (hora estimada de llegada para el cliente) e `indicadores_gestion` (pantalla Indicadores de gestión).
+14. `migrations/014_ubicaciones_cliente.sql`: **[BE · BASE DE DATOS] versión 1.1**. Tabla `ubicaciones_cliente` (una fila por cliente) para que el cliente comparta su propia ubicación con el chófer. Incluye RLS, Realtime y la función `puede_ver_ubicacion_cliente`.
+15. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
 
-Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–013 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
+Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–014 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
 
 Después de aplicar todo, ejecuta `diagnostico_rls.sql` (solo lectura) en el SQL Editor. La sección 8 debe mostrar `existe = true` en todas las filas y las secciones 12 y 16 deben mostrar `true` en todas las columnas.
 
@@ -225,3 +226,34 @@ Comando de compilación: `npm run build`. Carpeta de salida: `dist`.
 - En Vercel se aplican con `vercel.json`.
 - En Netlify o Cloudflare Pages se aplican con `public/_headers` (Vite lo copia a `dist`).
 - Si cambias `VITE_TILES_URL`, agrega su dominio en `img-src` y `connect-src` de la CSP o los mosaicos no cargarán.
+
+## 6. Nuevas características (versión 1.1)
+
+### 6.1 Cliente pide ubicación al chófer (migración 012)
+En `/cliente/rastreo`, cuando la guía está en ruta, el cliente ve un botón **"Pedir ubicación al chófer"**. El chófer recibe un aviso en su pantalla `/chofer/ruta` con el número de guía, destinatario y mensaje opcional. El chófer debe tocar "Compartir ubicación" para responder; ningún navegador permite activar el GPS de otro dispositivo de forma remota.
+
+### 6.2 Cliente comparte su propia ubicación (migración 014)
+En `/cliente/rastreo`, el cliente puede tocar **"Compartir mi ubicación"** para enviar su posición al chófer. El chófer ve el marcador del cliente en su mapa de ruta (`/chofer/ruta`), lo que facilita coordinar la entrega en puntos de encuentro.
+
+### 6.3 Selector de tipo de mapa
+En `/cliente/rastreo` y `/chofer/ruta` hay un selector de tipo de mapa con tres opciones:
+- **Estándar**: OpenStreetMap (predeterminado)
+- **Satélite**: Imágenes de Esri World Imagery
+- **Claro**: CartoDB Positron (estilo claro)
+
+El proveedor de mosaicos base se configura con `VITE_TILES_URL` y `VITE_TILES_ATTRIBUTION`.
+
+### 6.4 Corrección del error 400 al crear guías (migración 012)
+El error `POST /rest/v1/guias?select=* → 400` se corregía porque la columna `numero` no tenía un default ni trigger que la generara. La migración 012:
+- Crea la secuencia `guias_numero_seq` y la resincroniza con los datos existentes.
+- Agrega un trigger `BEFORE INSERT` que asigna `numero` automáticamente.
+- Elimina el `default` de `numero` para evitar consumir la secuencia dos veces.
+- Garantiza defaults y `NOT NULL` en `fecha_recepcion` y `codigo_rastreo`.
+- Crea el índice único `ubicaciones_chofer_id_key` que necesita el upsert del GPS.
+
+### 6.5 Alta de personal por admin/superadmin
+La Edge Function `crear-usuario` valida:
+- CORS: el origen debe estar en `AE_ALLOWED_ORIGINS` (o ser localhost en desarrollo).
+- Clave secreta: `AE_SECRET_KEY` debe ser una clave `sb_secret_...`, no una clave pública.
+- MFA: si el admin tiene un factor verificado, la sesión debe ser `aal2` (código TOTP).
+- Validación de nombres: nombres reales como Isaac, Aaron, Roosevelt y Cooper ya no son rechazados.

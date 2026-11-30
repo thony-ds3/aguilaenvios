@@ -8,12 +8,14 @@ import { zodResolver } from '@hookform/resolvers/zod';
 import { z } from 'zod';
 import { Link } from 'react-router-dom';
 import { LayoutMovil } from '@/components/LayoutMovil';
+import { useAuth } from '@/hooks/useAuth';
 import { Campo, CampoControlado } from '@/components/Campo';
 import { Alerta, Boton, ChipEstado, Cargando, ErrorMsg, Tarjeta, Vacio } from '@/components/ui';
 import { MapaRastreo } from '@/components/MapaRastreo';
+import { SelectorTipoMapa, type TipoMapa } from '@/components/Mapas';
 import { useEtaGuia, useRastrearGuia, useVincularGuia } from '@/hooks/useCliente';
 import { useCanalGuia, useUbicacionEnVivo } from '@/hooks/useRastreo';
-import { useMiSolicitud, useSolicitarUbicacion } from '@/hooks/useSolicitudes';
+import { useMiSolicitud, useSolicitarUbicacion, useUbicacionCliente, useCompartirUbicacionCliente } from '@/hooks/useSolicitudes';
 import { busquedaRastreoSchema, filtrarGuia, hoyISO, RE_CODIGO_RASTREO } from '@/lib/validacion';
 import { formatearFechaHora, formatearHora } from '@/lib/formato';
 import type { EtaGuia } from '@/lib/tipos';
@@ -64,6 +66,7 @@ function HoraEstimada({ eta, cargando }: { eta: EtaGuia | undefined; cargando: b
 type RastreoValores = z.infer<typeof rastreoSchema>;
 
 export default function RastreoPage() {
+  const { user } = useAuth();
   const rastrear = useRastrearGuia();
   const [busqueda, setBusqueda] = useState<RastreoValores | null>(null);
   const [ahora, setAhora] = useState(() => Date.now());
@@ -77,6 +80,7 @@ export default function RastreoPage() {
   // Migración 012: la RPC devuelve `vinculada`. Se mantiene el respaldo anterior
   // para que la pantalla siga funcionando si la migración aún no está aplicada.
   const vinculada = resultado?.vinculada ?? Boolean(resultado?.destinatario || resultado?.direccion_entrega);
+  const [tipoMapa, setTipoMapa] = useState<TipoMapa>('osm');
   // [FE · SISTEMA] v1.1: por código (secreto) la base entrega el detalle aunque la guía no esté
   // vinculada; por número + fecha, solo al dueño.
   const puedeVerDetalle = resultado?.puede_ver_detalle ?? vinculada;
@@ -92,6 +96,11 @@ export default function RastreoPage() {
       : null;
   const solicitud = useMiSolicitud(vinculada ? (resultado?.id ?? null) : null);
   const pedirUbicacion = useSolicitarUbicacion(vinculada ? (resultado?.id ?? null) : null);
+  const clienteId = vinculada ? (user?.id ?? null) : null;
+  const guiaId = vinculada ? (resultado?.id ?? null) : null;
+  const ubicacionCliente = useUbicacionCliente(clienteId, guiaId);
+  const compartirUbicacionCliente = useCompartirUbicacionCliente(guiaId);
+  const [compartiendoMiUbicacion, setCompartiendoMiUbicacion] = useState(false);
 
   // Si la guía cambia de estado mientras se mira, se vuelve a consultar sola
   useCanalGuia(resultado?.numero ?? null, () => {
@@ -213,12 +222,18 @@ export default function RastreoPage() {
                 <ErrorMsg mensaje={ubicacion.error.message} onReintentar={() => void ubicacion.refetch()} />
               ) : null}
               {ubicacion.data ? (
-                <MapaRastreo
-                  lat={ubicacion.data.lat}
-                  lng={ubicacion.data.lng}
-                  destino={destino}
-                  etiqueta={`Ubicación del chófer de la guía ${resultado.numero}`}
-                />
+                <div className="space-y-2">
+                  <div className="flex items-center gap-2">
+                    <SelectorTipoMapa tipoMapa={tipoMapa} onCambio={setTipoMapa} />
+                  </div>
+                  <MapaRastreo
+                    lat={ubicacion.data.lat}
+                    lng={ubicacion.data.lng}
+                    destino={destino}
+                    tipoMapa={tipoMapa}
+                    etiqueta={`Ubicación del chófer de la guía ${resultado.numero}`}
+                  />
+                </div>
               ) : null}
               {!ubicacion.isPending && !ubicacion.isError && !ubicacion.data ? (
                 <Vacio
@@ -280,6 +295,47 @@ export default function RastreoPage() {
 
               {ubicacionFresca ? (
                 <Alerta tipo="ok">El chófer está compartiendo su ubicación en vivo.</Alerta>
+              ) : null}
+
+              {/* Cliente comparte SU ubicación con el chófer */}
+              {ubicacionCliente.data || compartiendoMiUbicacion ? (
+                <div className="space-y-2 rounded-[14px] border border-brand/40 bg-soft/60 p-3">
+                  <p className="text-sm font-bold text-ink">¿El chófer sabe dónde estás tú?</p>
+                  <p className="text-sm text-ink-2">
+                    Comparte tu ubicación para que el chófer pueda coordinar la entrega contigo.
+                  </p>
+                  {ubicacionCliente.data ? (
+                    <>
+                      <Alerta tipo="ok">
+                        Compartiendo tu ubicación. Última actualización:{' '}
+                        {formatearFechaHora(ubicacionCliente.data.actualizado)}
+                      </Alerta>
+                      <Boton
+                        variante="peligro"
+                        className="w-full"
+                        disabled={compartirUbicacionCliente.isPending}
+                        onClick={() => compartirUbicacionCliente.mutate(false)}
+                      >
+                        {compartirUbicacionCliente.isPending ? 'Deteniendo…' : 'Dejar de compartir'}
+                      </Boton>
+                    </>
+                  ) : (
+                    <Boton
+                      className="w-full"
+                      disabled={compartirUbicacionCliente.isPending}
+                      onClick={() => {
+                        setCompartiendoMiUbicacion(true);
+                        compartirUbicacionCliente.mutate(true);
+                          setCompartiendoMiUbicacion(false);
+                      }}
+                    >
+                      {compartirUbicacionCliente.isPending ? 'Activando…' : 'Compartir mi ubicación'}
+                    </Boton>
+                  )}
+                  {compartirUbicacionCliente.isError ? (
+                    <Alerta tipo="error">{compartirUbicacionCliente.error.message}</Alerta>
+                  ) : null}
+                </div>
               ) : null}
             </div>
           ) : resultado.estado === 'en_ruta' ? (
