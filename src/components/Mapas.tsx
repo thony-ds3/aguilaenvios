@@ -7,9 +7,9 @@ export const CENTRO_LA_PAZ: [number, number] = [-16.4955, -68.1336];
 
 // Hallazgo 20: el proveedor de mosaicos se configura por entorno para no depender del servidor
 // público de OpenStreetMap en producción (su política de uso prohíbe el tráfico masivo).
-const MOSAICOS =
+export const MOSAICOS: string =
   import.meta.env.VITE_TILES_URL ?? 'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png';
-const ATRIBUCION =
+export const ATRIBUCION: string =
   import.meta.env.VITE_TILES_ATTRIBUTION ??
   '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>';
 

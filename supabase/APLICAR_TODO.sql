@@ -1,6 +1,6 @@
 -- ============================================================
 -- [BE] Águila Envíos · APLICAR TODO (generado automáticamente)
--- Generado por scripts/generar-sql-todo.mjs con 10 migraciones.
+-- Generado por scripts/generar-sql-todo.mjs con 12 migraciones.
 -- NO EDITAR A MANO: modifica las migraciones y vuelve a ejecutar npm run sql:todo.
 --
 -- Requisito: el esquema base aguila_envios_supabase_v2.sql ya debe estar aplicado.
@@ -1193,12 +1193,20 @@ begin
       and i.indnkeyatts = 1
       and a.attname = 'chofer_id'
   ) then
+    -- coalesce: una fila con `actualizado` NULL nunca cumplía la comparación
+    -- y sobrevivía al borrado; luego el índice único fallaba y revertía TODO
+    -- el script. Con '-infinity' las filas NULL se tratan como las más viejas.
     delete from public.ubicaciones a
     using public.ubicaciones b
     where a.chofer_id = b.chofer_id
       and (
-        a.actualizado < b.actualizado
-        or (a.actualizado = b.actualizado and a.ctid < b.ctid)
+        coalesce(a.actualizado, '-infinity'::timestamptz)
+          < coalesce(b.actualizado, '-infinity'::timestamptz)
+        or (
+          coalesce(a.actualizado, '-infinity'::timestamptz)
+            = coalesce(b.actualizado, '-infinity'::timestamptz)
+          and a.ctid < b.ctid
+        )
       );
     create unique index if not exists ubicaciones_chofer_id_key
       on public.ubicaciones (chofer_id);
@@ -1486,6 +1494,1155 @@ on conflict (id) do nothing;
 -- where p.id is null;
 -- select tgname, tgenabled from pg_trigger where tgname = 'on_auth_user_created';
 
+-- ============================================================
+-- 012_correcciones_y_solicitudes.sql
+-- ============================================================
+-- ============================================================
+-- [BE] Águila Envíos · Migración 012: correcciones y solicitudes de ubicación
+-- Ejecutar DESPUÉS de 011_perfil_automatico.sql. Es idempotente.
+--
+-- Esta migración cierra los cuatro problemas reportados:
+--
+--   1) Alta de la segunda guía (400 Bad Request):
+--      · La secuencia `guias_numero_seq` se resincroniza con las guías existentes.
+--      · Un trigger BEFORE INSERT asigna `numero` aunque la columna no tenga
+--        default (o el default se haya perdido).
+--      · `fecha_recepcion` y `codigo_rastreo` quedan con default y NOT NULL.
+--      · El código de rastreo se regenera si falta, es inválido o ya existe.
+--
+--   2) Mapa/rastreo del cliente:
+--      · `rastrear_guia` y `rastrear_guia_codigo` devuelven `vinculada` para
+--        que la interfaz no dependa de que destinatario/dirección vengan vacíos.
+--
+--   3) Alta de personal:
+--      · La validación de nombres ya no rechaza vocales repetidas (Isaac,
+--        Aaron, Roosevelt, Cooper). Se corrige en el frontend y en la Edge
+--        Function; aquí solo se refuerza la secuencia de guías.
+--
+--   4) GPS del chófer:
+--      · Se garantiza el índice único de `ubicaciones(chofer_id)` que necesita
+--        el upsert del GPS (onConflict: 'chofer_id').
+--      · Se publica `solicitudes_ubicacion` en Realtime.
+--
+--   Además agrega la función nueva: el cliente puede PEDIR al chófer que
+--   comparta su ubicación mediante un aviso en la pantalla del chófer.
+--   Ningún navegador permite encender el GPS de otro dispositivo de forma
+--   remota: el chófer sigue aceptando y tocando "Compartir ubicación".
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 1) Numeración robusta de guías
+-- ------------------------------------------------------------
+
+create sequence if not exists public.guias_numero_seq;
+
+-- Resincroniza la secuencia con el número más alto que ya existe y con el
+-- último valor usado. Así el siguiente INSERT nunca repite un número.
+do $$
+declare
+  v_max bigint;
+  v_ultimo bigint;
+  v_usado boolean;
+  v_siguiente bigint;
+begin
+  select coalesce(max(nullif(regexp_replace(numero, '\D', '', 'g'), '')::bigint), 0)
+    into v_max
+    from public.guias;
+
+  begin
+    select last_value, is_called into v_ultimo, v_usado from public.guias_numero_seq;
+  exception when others then
+    v_ultimo := 0;
+    v_usado := false;
+  end;
+
+  -- [BE · BASE DE DATOS] v1.1: el siguiente número es el mayor entre (máximo usado + 1) y el
+  -- que la secuencia iba a entregar. Antes se sumaba 1 a last_value aunque la secuencia no
+  -- se hubiera usado, y cada ejecución de la migración saltaba un número (base nueva: AE-000002).
+  v_siguiente := greatest(
+    v_max + 1,
+    case when coalesce(v_usado, false) then coalesce(v_ultimo, 0) + 1 else coalesce(v_ultimo, 1) end
+  );
+  perform setval('public.guias_numero_seq', v_siguiente, false);
+end $$;
+
+-- Asigna número a filas viejas que hayan quedado en blanco (no debería haber,
+-- pero deja la tabla lista para el índice único).
+do $$
+declare
+  r record;
+begin
+  for r in
+    select id from public.guias
+    where numero is null or btrim(numero) = ''
+  loop
+    update public.guias
+       set numero = 'AE-' || lpad(nextval('public.guias_numero_seq')::text, 6, '0')
+     where id = r.id;
+  end loop;
+end $$;
+
+-- Si por alguna razón hubiera números duplicados (sin restricción única),
+-- se renumeran los repetidos antes de crear el índice.
+with duplicados as (
+  select id, row_number() over (partition by numero order by created_at, id) as rn
+  from public.guias
+  where numero is not null and btrim(numero) <> ''
+)
+update public.guias g
+   set numero = 'AE-' || lpad(nextval('public.guias_numero_seq')::text, 6, '0')
+  from duplicados d
+ where d.id = g.id and d.rn > 1;
+
+create or replace function public.asignar_numero_guia() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  -- Respeta un número explícito; si viene vacío o nulo, lo genera la secuencia.
+  if new.numero is null or btrim(new.numero) = '' then
+    new.numero := 'AE-' || lpad(nextval('public.guias_numero_seq')::text, 6, '0');
+  end if;
+  return new;
+end $$;
+
+revoke execute on function public.asignar_numero_guia() from public, anon, authenticated;
+
+drop trigger if exists a_asignar_numero_guia on public.guias;
+create trigger a_asignar_numero_guia
+  before insert on public.guias
+  for each row execute function public.asignar_numero_guia();
+
+-- El trigger es ahora la única vía de generación. Sin default se evita que la
+-- secuencia se consuma dos veces por cada INSERT.
+alter table public.guias alter column numero drop default;
+alter table public.guias alter column numero set not null;
+
+create unique index if not exists guias_numero_key on public.guias (numero);
+
+-- ------------------------------------------------------------
+-- 2) Fecha de recepción con zona horaria de Bolivia
+-- ------------------------------------------------------------
+
+update public.guias
+   set fecha_recepcion = (now() at time zone 'America/La_Paz')::date
+ where fecha_recepcion is null;
+
+alter table public.guias
+  alter column fecha_recepcion
+  set default ((now() at time zone 'America/La_Paz')::date);
+
+alter table public.guias alter column fecha_recepcion set not null;
+
+-- ------------------------------------------------------------
+-- 3) Código de rastreo: columna, default, formato y unicidad
+--    (la migración 006 pudo haberse aplicado a medias)
+-- ------------------------------------------------------------
+
+alter table public.guias add column if not exists codigo_rastreo text;
+
+update public.guias
+   set codigo_rastreo = upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12))
+ where codigo_rastreo is null
+    or codigo_rastreo !~ '^[A-F0-9]{12}$';
+
+-- Renumera códigos duplicados, si existieran, antes del índice único.
+with duplicados as (
+  select id, row_number() over (partition by codigo_rastreo order by created_at, id) as rn
+  from public.guias
+  where codigo_rastreo is not null
+)
+update public.guias g
+   set codigo_rastreo = upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12))
+  from duplicados d
+ where d.id = g.id and d.rn > 1;
+
+alter table public.guias
+  alter column codigo_rastreo
+  set default upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12));
+
+alter table public.guias alter column codigo_rastreo set not null;
+
+alter table public.guias drop constraint if exists guias_codigo_rastreo_formato;
+alter table public.guias
+  add constraint guias_codigo_rastreo_formato
+  check (codigo_rastreo ~ '^[A-F0-9]{12}$');
+
+create unique index if not exists guias_codigo_rastreo_key
+  on public.guias (codigo_rastreo);
+
+-- Si el código llega vacío, inválido o repetido, se genera otro antes del INSERT.
+create or replace function public.asignar_codigo_rastreo() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if new.codigo_rastreo is null
+     or new.codigo_rastreo = ''
+     or new.codigo_rastreo !~ '^[A-F0-9]{12}$'
+     or exists (
+       select 1 from public.guias
+       where codigo_rastreo = new.codigo_rastreo
+     ) then
+    loop
+      new.codigo_rastreo := upper(substr(replace(gen_random_uuid()::text, '-', ''), 1, 12));
+      exit when not exists (
+        select 1 from public.guias
+        where codigo_rastreo = new.codigo_rastreo
+      );
+    end loop;
+  end if;
+  return new;
+end $$;
+
+revoke execute on function public.asignar_codigo_rastreo() from public, anon, authenticated;
+
+drop trigger if exists b_asignar_codigo_rastreo on public.guias;
+create trigger b_asignar_codigo_rastreo
+  before insert on public.guias
+  for each row execute function public.asignar_codigo_rastreo();
+
+-- ------------------------------------------------------------
+-- 4) GPS: índice único de ubicaciones(chofer_id)
+--    El upsert usa onConflict: 'chofer_id'. Sin este índice PostgREST
+--    responde 42P10 y la ubicación nunca se guarda.
+-- ------------------------------------------------------------
+
+do $$
+begin
+  if not exists (
+    select 1
+    from pg_index i
+    join pg_attribute a
+      on a.attrelid = i.indrelid
+     and a.attnum = i.indkey[0]
+    where i.indrelid = 'public.ubicaciones'::regclass
+      and i.indisunique
+      and i.indnkeyatts = 1
+      and a.attname = 'chofer_id'
+  ) then
+    delete from public.ubicaciones a
+    using public.ubicaciones b
+    where a.chofer_id = b.chofer_id
+      and (
+        coalesce(a.actualizado, '-infinity'::timestamptz)
+          < coalesce(b.actualizado, '-infinity'::timestamptz)
+        or (
+          coalesce(a.actualizado, '-infinity'::timestamptz)
+            = coalesce(b.actualizado, '-infinity'::timestamptz)
+          and a.ctid < b.ctid
+        )
+      );
+
+    create unique index if not exists ubicaciones_chofer_id_key
+      on public.ubicaciones (chofer_id);
+  end if;
+end $$;
+
+-- ------------------------------------------------------------
+-- 5) Solicitudes de ubicación (cliente → chófer)
+-- ------------------------------------------------------------
+
+create table if not exists public.solicitudes_ubicacion (
+  id uuid primary key default gen_random_uuid(),
+  guia_id uuid not null references public.guias(id) on delete cascade,
+  cliente_id uuid not null references public.perfiles(id) on delete cascade,
+  chofer_id uuid references public.perfiles(id) on delete set null,
+  viaje_id uuid references public.viajes(id) on delete set null,
+  estado text not null default 'pendiente',
+  mensaje text,
+  creada_en timestamp with time zone not null default now(),
+  vista_en timestamp with time zone,
+  atendida_en timestamp with time zone,
+  expira_en timestamp with time zone not null default (now() + interval '30 minutes')
+);
+
+-- Completa columnas si la tabla venía de una versión anterior incompleta.
+alter table public.solicitudes_ubicacion add column if not exists mensaje text;
+alter table public.solicitudes_ubicacion add column if not exists vista_en timestamp with time zone;
+alter table public.solicitudes_ubicacion add column if not exists atendida_en timestamp with time zone;
+alter table public.solicitudes_ubicacion add column if not exists expira_en timestamp with time zone;
+alter table public.solicitudes_ubicacion alter column expira_en set default (now() + interval '30 minutes');
+
+alter table public.solicitudes_ubicacion drop constraint if exists solicitudes_ubicacion_estado_check;
+alter table public.solicitudes_ubicacion
+  add constraint solicitudes_ubicacion_estado_check
+  check (estado in ('pendiente', 'vista', 'atendida', 'expirada', 'cancelada'));
+
+alter table public.solicitudes_ubicacion drop constraint if exists solicitudes_ubicacion_mensaje_check;
+alter table public.solicitudes_ubicacion
+  add constraint solicitudes_ubicacion_mensaje_check
+  check (mensaje is null or char_length(mensaje) <= 200);
+
+create index if not exists solicitudes_ubicacion_guia_idx
+  on public.solicitudes_ubicacion (guia_id, creada_en desc);
+
+create index if not exists solicitudes_ubicacion_viaje_idx
+  on public.solicitudes_ubicacion (viaje_id, estado);
+
+create index if not exists solicitudes_ubicacion_chofer_idx
+  on public.solicitudes_ubicacion (chofer_id, estado);
+
+-- Solo puede haber una solicitud activa por guía. Al atenderla o expirarla,
+-- el cliente puede volver a pedir.
+create unique index if not exists solicitudes_ubicacion_activa_key
+  on public.solicitudes_ubicacion (guia_id)
+  where estado in ('pendiente', 'vista');
+
+alter table public.solicitudes_ubicacion enable row level security;
+
+-- Helper SECURITY DEFINER: evita la recursión de RLS y deja la política simple.
+create or replace function public.puede_ver_solicitud(
+  p_guia uuid,
+  p_cliente uuid,
+  p_chofer uuid
+) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select
+    p_cliente = auth.uid()
+    or p_chofer = auth.uid()
+    or public.mi_rol() = 'superadmin'
+    or (
+      public.mi_rol() in ('admin', 'logistica')
+      and exists (
+        select 1
+        from public.guias g
+        where g.id = p_guia
+          and g.recinto_id is not distinct from public.mi_recinto()
+      )
+    );
+$$;
+
+revoke execute on function public.puede_ver_solicitud(uuid, uuid, uuid) from public, anon;
+grant execute on function public.puede_ver_solicitud(uuid, uuid, uuid) to authenticated;
+
+drop policy if exists ae_solicitudes_ubicacion_select on public.solicitudes_ubicacion;
+create policy ae_solicitudes_ubicacion_select on public.solicitudes_ubicacion
+  for select to authenticated
+  using (public.puede_ver_solicitud(guia_id, cliente_id, chofer_id));
+
+-- La escritura solo ocurre por las RPC SECURITY DEFINER de abajo.
+revoke all on public.solicitudes_ubicacion from anon;
+revoke insert, update, delete on public.solicitudes_ubicacion from authenticated;
+grant select on public.solicitudes_ubicacion to authenticated;
+
+-- Realtime: el chófer recibe el aviso y el cliente ve el cambio de estado.
+do $$
+begin
+  if exists (select 1 from pg_publication where pubname = 'supabase_realtime')
+     and not exists (
+       select 1
+       from pg_publication_tables
+       where pubname = 'supabase_realtime'
+         and schemaname = 'public'
+         and tablename = 'solicitudes_ubicacion'
+     ) then
+    alter publication supabase_realtime add table public.solicitudes_ubicacion;
+  end if;
+end $$;
+
+alter table public.solicitudes_ubicacion replica identity full;
+
+-- ------------------------------------------------------------
+-- 6) RPC: el cliente pide la ubicación
+-- ------------------------------------------------------------
+
+create or replace function public.solicitar_ubicacion(
+  p_guia uuid,
+  p_mensaje text default null
+) returns jsonb
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_uid uuid := auth.uid();
+  v_guia public.guias;
+  v_viaje public.viajes;
+  v_existente public.solicitudes_ubicacion;
+  v_id uuid;
+  v_estado text;
+  v_creada timestamptz;
+  v_expira timestamptz;
+  v_mensaje text;
+  v_reutilizada boolean := false;
+begin
+  if v_uid is null then
+    raise exception 'Inicia sesión para pedir la ubicación';
+  end if;
+
+  if public.mi_rol() is distinct from 'cliente' then
+    raise exception 'Solo los clientes pueden pedir la ubicación';
+  end if;
+
+  select * into v_guia
+  from public.guias
+  where id = p_guia and cliente_id = v_uid;
+
+  if not found then
+    raise exception 'Guía no encontrada o no vinculada a tu cuenta';
+  end if;
+
+  if v_guia.estado <> 'en_ruta' or v_guia.viaje_id is null then
+    raise exception 'Tu envío todavía no está en ruta';
+  end if;
+
+  select * into v_viaje
+  from public.viajes
+  where id = v_guia.viaje_id;
+
+  if not found or v_viaje.estado <> 'en_ruta' or v_viaje.chofer_id is null then
+    raise exception 'Tu envío todavía no está en ruta';
+  end if;
+
+  -- Serializa las solicitudes de la misma guía para que dos toques rápidos
+  -- no creen filas duplicadas.
+  perform pg_advisory_xact_lock(hashtext('solicitud_ubicacion:' || p_guia::text)::bigint);
+
+  -- Las solicitudes vencidas dejan de bloquear una nueva petición.
+  update public.solicitudes_ubicacion
+     set estado = 'expirada'
+   where guia_id = p_guia
+     and estado in ('pendiente', 'vista')
+     and expira_en < now();
+
+  v_mensaje := left(nullif(btrim(coalesce(p_mensaje, '')), ''), 200);
+
+  select * into v_existente
+  from public.solicitudes_ubicacion
+  where guia_id = p_guia
+    and estado in ('pendiente', 'vista')
+  order by creada_en desc
+  limit 1;
+
+  if found then
+    -- Ventana de 60 s: si el cliente vuelve a tocar, no se reenvía el aviso.
+    if v_existente.creada_en > now() - interval '60 seconds' then
+      return jsonb_build_object(
+        'id', v_existente.id,
+        'estado', v_existente.estado,
+        'creada_en', v_existente.creada_en,
+        'expira_en', v_existente.expira_en,
+        'reutilizada', true,
+        'puede_reintentar_en', v_existente.creada_en + interval '60 seconds'
+      );
+    end if;
+
+    update public.solicitudes_ubicacion
+       set estado = 'pendiente',
+           mensaje = v_mensaje,
+           creada_en = now(),
+           expira_en = now() + interval '30 minutes',
+           vista_en = null,
+           atendida_en = null,
+           chofer_id = v_viaje.chofer_id,
+           viaje_id = v_viaje.id
+     where id = v_existente.id
+     returning id, estado, creada_en, expira_en
+       into v_id, v_estado, v_creada, v_expira;
+
+    return jsonb_build_object(
+      'id', v_id,
+      'estado', v_estado,
+      'creada_en', v_creada,
+      'expira_en', v_expira,
+      'reutilizada', false,
+      'puede_reintentar_en', v_creada + interval '60 seconds'
+    );
+  end if;
+
+  insert into public.solicitudes_ubicacion (
+    guia_id, cliente_id, chofer_id, viaje_id, mensaje
+  )
+  values (
+    p_guia, v_uid, v_viaje.chofer_id, v_viaje.id, v_mensaje
+  )
+  returning id, estado, creada_en, expira_en
+    into v_id, v_estado, v_creada, v_expira;
+
+  return jsonb_build_object(
+    'id', v_id,
+    'estado', v_estado,
+    'creada_en', v_creada,
+    'expira_en', v_expira,
+    'reutilizada', false,
+    'puede_reintentar_en', v_creada + interval '60 seconds'
+  );
+end $$;
+
+revoke execute on function public.solicitar_ubicacion(uuid, text) from public, anon;
+grant execute on function public.solicitar_ubicacion(uuid, text) to authenticated;
+
+-- ------------------------------------------------------------
+-- 7) RPC: el chófer marca la solicitud como vista
+-- ------------------------------------------------------------
+
+create or replace function public.marcar_solicitud_vista(p_solicitud uuid) returns void
+language plpgsql security definer set search_path = public, pg_temp as $$
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para ver las solicitudes';
+  end if;
+
+  update public.solicitudes_ubicacion
+     set estado = 'vista',
+         vista_en = coalesce(vista_en, now())
+   where id = p_solicitud
+     and chofer_id = auth.uid()
+     and estado = 'pendiente';
+end $$;
+
+revoke execute on function public.marcar_solicitud_vista(uuid) from public, anon;
+grant execute on function public.marcar_solicitud_vista(uuid) to authenticated;
+
+-- ------------------------------------------------------------
+-- 8) RPC: el chófer ya comparte su ubicación; se atienden las solicitudes
+-- ------------------------------------------------------------
+
+create or replace function public.atender_solicitudes_ubicacion(p_viaje uuid) returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  n integer;
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para atender las solicitudes';
+  end if;
+
+  update public.solicitudes_ubicacion
+     set estado = 'atendida',
+         vista_en = coalesce(vista_en, now()),
+         atendida_en = now()
+   where viaje_id = p_viaje
+     and chofer_id = auth.uid()
+     and estado in ('pendiente', 'vista');
+
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+revoke execute on function public.atender_solicitudes_ubicacion(uuid) from public, anon;
+grant execute on function public.atender_solicitudes_ubicacion(uuid) to authenticated;
+
+-- ------------------------------------------------------------
+-- 9) Rastreo: indicar si la guía está vinculada a la cuenta
+--    (la interfaz ya no depende de que destinatario/dirección vengan vacíos)
+-- ------------------------------------------------------------
+
+create or replace function public.rastrear_guia(p_numero text, p_fecha date) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  g guias;
+  v_chofer uuid;
+  v_nombre text;
+  v_propia boolean;
+begin
+  if mi_rol() is distinct from 'cliente' then
+    raise exception 'Solo clientes pueden rastrear guías';
+  end if;
+
+  select * into g from guias
+  where numero = upper(btrim(p_numero)) and fecha_recepcion = p_fecha;
+
+  -- Guía inexistente o ya vinculada a otra cuenta: mismo mensaje, sin filtrar información
+  if not found or (g.cliente_id is not null and g.cliente_id <> auth.uid()) then
+    raise exception 'Guía no encontrada para esa fecha';
+  end if;
+
+  -- Solo el dueño ve el detalle completo. Una guía sin dueño devuelve únicamente el estado.
+  v_propia := coalesce(g.cliente_id = auth.uid(), false);
+
+  if v_propia then
+    select v.chofer_id, p.nombres || coalesce(' ' || p.apellidos, '')
+      into v_chofer, v_nombre
+    from viajes v
+    left join perfiles p on p.id = v.chofer_id
+    where v.id = g.viaje_id and v.estado = 'en_ruta' and g.estado = 'en_ruta';
+  end if;
+
+  return jsonb_build_object(
+    'id',                case when v_propia then g.id else null end,
+    'numero',            g.numero,
+    'estado',            g.estado,
+    'vinculada',         v_propia,
+    'puede_ver_detalle', v_propia,
+    'destinatario',      case when v_propia then g.destinatario else null end,
+    'direccion_entrega', case when v_propia then g.direccion_entrega else null end,
+    'fecha_recepcion',   g.fecha_recepcion,
+    'entregada_at',      g.entregada_at,
+    'chofer_id',         v_chofer,
+    'chofer_nombre',     v_nombre
+  );
+end $$;
+
+revoke execute on function public.rastrear_guia(text, date) from public, anon;
+grant execute on function public.rastrear_guia(text, date) to authenticated;
+
+create or replace function public.rastrear_guia_codigo(p_codigo text) returns jsonb
+language plpgsql security definer set search_path = public as $$
+declare
+  g guias;
+  v_chofer uuid;
+  v_nombre text;
+begin
+  if mi_rol() is distinct from 'cliente' then
+    raise exception 'Solo clientes pueden rastrear guías';
+  end if;
+
+  select * into g from guias where codigo_rastreo = upper(btrim(p_codigo));
+
+  -- Mismo mensaje para "no existe" y "es de otra cuenta": no se filtra nada.
+  if not found or (g.cliente_id is not null and g.cliente_id <> auth.uid()) then
+    raise exception 'Código de rastreo no encontrado';
+  end if;
+
+  -- A diferencia de rastrear_guia, aquí NO se actualiza cliente_id.
+
+  select v.chofer_id, p.nombres || coalesce(' ' || p.apellidos, '')
+    into v_chofer, v_nombre
+  from viajes v
+  left join perfiles p on p.id = v.chofer_id
+  where v.id = g.viaje_id and v.estado = 'en_ruta' and g.estado = 'en_ruta';
+
+  return jsonb_build_object(
+    'id', g.id,
+    'numero', g.numero,
+    'codigo_rastreo', g.codigo_rastreo,
+    'estado', g.estado,
+    'vinculada', coalesce(g.cliente_id = auth.uid(), false),
+    -- El código es el secreto: quien lo tiene puede ver el detalle aunque
+    -- todavía no haya vinculado la guía a su cuenta.
+    'puede_ver_detalle', true,
+    'destinatario', g.destinatario,
+    'direccion_entrega', g.direccion_entrega,
+    'fecha_recepcion', g.fecha_recepcion,
+    'entregada_at', g.entregada_at,
+    'chofer_id', v_chofer,
+    'chofer_nombre', v_nombre
+  );
+end $$;
+
+revoke execute on function public.rastrear_guia_codigo(text) from public, anon;
+grant execute on function public.rastrear_guia_codigo(text) to authenticated;
+
+-- ------------------------------------------------------------
+-- 10) Recargar la caché de PostgREST para que vea la tabla y las columnas
+-- ------------------------------------------------------------
+notify pgrst, 'reload schema';
+
+-- ------------------------------------------------------------
+-- 11) Comprobación (opcional, solo lectura)
+-- ------------------------------------------------------------
+-- select numero, fecha_recepcion, codigo_rastreo from public.guias order by created_at desc limit 5;
+-- select tgname, tgenabled from pg_trigger
+--  where tgrelid = 'public.guias'::regclass and not tgisinternal;
+-- select * from public.solicitudes_ubicacion order by creada_en desc limit 10;
+-- select proname, proacl from pg_proc p
+--  join pg_namespace n on n.oid = p.pronamespace
+--  where n.nspname = 'public'
+--    and p.proname in ('solicitar_ubicacion','marcar_solicitud_vista','atender_solicitudes_ubicacion');
+
+-- ============================================================
+-- 013_cierre_proyecto.sql
+-- ============================================================
+-- ============================================================
+-- [BE · BASE DE DATOS] Águila Envíos · Migración 013: cierre del proyecto (versión 1.1)
+-- Ejecutar DESPUÉS de 012_correcciones_y_solicitudes.sql. Es idempotente.
+--
+-- Lleva al sistema las ideas que el documento dejaba como propuesta
+-- (capítulo 8 «Integración y limitaciones», tabla 13 y recomendaciones):
+--
+--   1) Ubicación del recinto (recintos.lat / recintos.lng, opcional): punto de
+--      partida del agente «Sugerir orden», igual que en el prototipo.
+--   2) Historial de posiciones del chófer (ubicaciones_historial): se guarda solo
+--      mientras el viaje está en ruta, como máximo un punto cada 15 s, y se borra a
+--      los 30 días. Solo lo lee administración del recinto. NO se publica en
+--      Realtime, así que no consume mensajes del plan gratuito.
+--   3) Velocidad calibrada por chófer a partir de ese historial (con respaldo de
+--      20 km/h, el supuesto del prototipo, mientras no haya datos suficientes).
+--   4) RPC eta_mi_guia: hora estimada de llegada para el CLIENTE dueño de la guía.
+--      Se calcula en el servidor porque necesita las paradas previas, que son de
+--      otros clientes: la respuesta solo trae totales (paradas antes, km, minutos)
+--      y nunca coordenadas, nombres ni direcciones ajenas.
+--   5) RPC indicadores_gestion: los indicadores de la tabla 13 del documento,
+--      solo para admin/logística de su recinto y superadmin.
+--
+-- Seguridad: todas las funciones nuevas son SECURITY DEFINER con search_path fijo,
+-- validan rol y recinto al inicio, y se revocan para public y anon.
+-- ============================================================
+
+-- ------------------------------------------------------------
+-- 0) Índices de apoyo (el GPS consulta el viaje en ruta del chófer cada 4,5 s)
+-- ------------------------------------------------------------
+create index if not exists viajes_chofer_estado_idx on public.viajes (chofer_id, estado);
+create index if not exists guias_viaje_orden_idx on public.guias (viaje_id, orden_parada);
+
+-- ------------------------------------------------------------
+-- 1) Ubicación del recinto (opcional)
+-- ------------------------------------------------------------
+alter table public.recintos add column if not exists lat double precision;
+alter table public.recintos add column if not exists lng double precision;
+
+alter table public.recintos drop constraint if exists recintos_coordenadas_check;
+alter table public.recintos
+  add constraint recintos_coordenadas_check
+  check (
+    -- Ambas o ninguna. Se exige "is not null" explícito: con un NULL, la comparación
+    -- "between" da NULL y un CHECK con NULL NO rechaza la fila.
+    (lat is null and lng is null)
+    or (lat is not null and lng is not null
+        and lat between -90 and 90 and lng between -180 and 180)
+  );
+
+comment on column public.recintos.lat is 'Latitud del recinto: punto de partida del agente «Sugerir orden» (opcional).';
+comment on column public.recintos.lng is 'Longitud del recinto: punto de partida del agente «Sugerir orden» (opcional).';
+
+-- ------------------------------------------------------------
+-- 2) Distancia haversine en km (misma fórmula que el prototipo y la app)
+-- ------------------------------------------------------------
+create or replace function public.distancia_km(
+  p_lat1 double precision, p_lng1 double precision,
+  p_lat2 double precision, p_lng2 double precision
+) returns double precision
+language sql immutable parallel safe set search_path = public, pg_temp as $$
+  select 2 * 6371.0088 * asin(sqrt(
+    power(sin(radians(p_lat2 - p_lat1) / 2), 2)
+    + cos(radians(p_lat1)) * cos(radians(p_lat2)) * power(sin(radians(p_lng2 - p_lng1) / 2), 2)
+  ));
+$$;
+
+revoke execute on function public.distancia_km(double precision, double precision, double precision, double precision) from public, anon;
+grant execute on function public.distancia_km(double precision, double precision, double precision, double precision) to authenticated;
+
+-- ------------------------------------------------------------
+-- 3) Historial de posiciones del chófer
+-- ------------------------------------------------------------
+create table if not exists public.ubicaciones_historial (
+  id            bigint generated always as identity primary key,
+  chofer_id     uuid not null references public.perfiles(id) on delete cascade,
+  viaje_id      uuid not null references public.viajes(id) on delete cascade,
+  lat           double precision not null check (lat between -90 and 90),
+  lng           double precision not null check (lng between -180 and 180),
+  registrado_en timestamptz not null default now()
+);
+
+create index if not exists ubicaciones_historial_chofer_idx
+  on public.ubicaciones_historial (chofer_id, registrado_en desc);
+create index if not exists ubicaciones_historial_viaje_idx
+  on public.ubicaciones_historial (viaje_id, registrado_en);
+
+comment on table public.ubicaciones_historial is
+  'Recorrido del chófer SOLO durante viajes en ruta (1 punto cada 15 s como máximo). Retención: 30 días. Lectura: administración del recinto.';
+
+alter table public.ubicaciones_historial enable row level security;
+
+-- ¿El viaje pertenece al recinto de quien consulta? (o es superadmin)
+create or replace function public.viaje_de_mi_recinto(p_viaje uuid) returns boolean
+language sql stable security definer set search_path = public, pg_temp as $$
+  select
+    public.mi_rol() = 'superadmin'
+    or (
+      public.mi_rol() in ('admin', 'logistica')
+      and exists (
+        select 1 from public.viajes v
+        where v.id = p_viaje and v.recinto_id is not distinct from public.mi_recinto()
+      )
+    );
+$$;
+
+revoke execute on function public.viaje_de_mi_recinto(uuid) from public, anon;
+grant execute on function public.viaje_de_mi_recinto(uuid) to authenticated;
+
+drop policy if exists ae_ubicaciones_historial_select on public.ubicaciones_historial;
+create policy ae_ubicaciones_historial_select on public.ubicaciones_historial
+  for select to authenticated
+  using (public.viaje_de_mi_recinto(viaje_id));
+
+-- Nadie escribe desde la app: solo el trigger de abajo (SECURITY DEFINER).
+revoke all on public.ubicaciones_historial from anon, authenticated;
+grant select on public.ubicaciones_historial to authenticated;
+
+-- Copia la posición al historial cuando el chófer tiene un viaje en ruta.
+-- Usa la hora del servidor, no la que envía el teléfono.
+create or replace function public.registrar_historial_ubicacion() returns trigger
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  v_viaje uuid;
+  v_ultimo timestamptz;
+begin
+  select v.id into v_viaje
+  from public.viajes v
+  where v.chofer_id = new.chofer_id and v.estado = 'en_ruta'
+  order by v.salida_at desc nulls last
+  limit 1;
+
+  if v_viaje is null then
+    return null;  -- sin viaje en ruta no se guarda recorrido (privacidad del chófer)
+  end if;
+
+  select max(h.registrado_en) into v_ultimo
+  from public.ubicaciones_historial h
+  where h.chofer_id = new.chofer_id
+    and h.registrado_en > now() - interval '1 minute';
+
+  if v_ultimo is not null and v_ultimo > now() - interval '15 seconds' then
+    return null;  -- límite de 1 punto cada 15 s
+  end if;
+
+  insert into public.ubicaciones_historial (chofer_id, viaje_id, lat, lng)
+  values (new.chofer_id, v_viaje, new.lat, new.lng);
+
+  return null;
+end $$;
+
+revoke execute on function public.registrar_historial_ubicacion() from public, anon, authenticated;
+
+drop trigger if exists registrar_historial_ubicacion on public.ubicaciones;
+create trigger registrar_historial_ubicacion
+  after insert or update of lat, lng, actualizado on public.ubicaciones
+  for each row execute function public.registrar_historial_ubicacion();
+
+-- Retención: borra el recorrido con más de p_dias días (7 a 365).
+create or replace function public.purgar_historial_ubicaciones(p_dias integer default 30) returns integer
+language plpgsql security definer set search_path = public, pg_temp as $$
+declare
+  n integer;
+begin
+  if not public.contexto_servidor() and public.mi_rol() is distinct from 'superadmin' then
+    raise exception 'Sin permiso';
+  end if;
+  if p_dias is null or p_dias < 7 or p_dias > 365 then
+    raise exception 'La retención debe estar entre 7 y 365 días';
+  end if;
+  delete from public.ubicaciones_historial
+  where registrado_en < now() - make_interval(days => p_dias);
+  get diagnostics n = row_count;
+  return n;
+end $$;
+
+revoke execute on function public.purgar_historial_ubicaciones(integer) from public, anon;
+grant execute on function public.purgar_historial_ubicaciones(integer) to authenticated;
+
+-- Si el proyecto tiene pg_cron (Database > Extensions), la purga queda diaria a las 04:15 UTC.
+-- Sin pg_cron no falla: el superadmin puede ejecutarla a mano.
+do $$
+begin
+  if exists (select 1 from pg_extension where extname = 'pg_cron') then
+    perform cron.schedule(
+      'ae_purgar_historial_ubicaciones',
+      '15 4 * * *',
+      'select public.purgar_historial_ubicaciones(30)'
+    );
+  end if;
+exception when others then
+  raise notice 'No se programó la purga automática: %', sqlerrm;
+end $$;
+
+-- ------------------------------------------------------------
+-- 4) Velocidad calibrada del chófer (km/h) con su historial de 7 días.
+--    Solo tramos en movimiento (3–90 km/h) entre puntos separados 5–120 s
+--    del mismo viaje. Devuelve NULL con menos de 30 tramos.
+--    Uso interno: la llaman eta_mi_guia e indicadores_gestion.
+-- ------------------------------------------------------------
+create or replace function public.velocidad_calibrada_kmh(p_chofer uuid) returns numeric
+language sql stable security definer set search_path = public, pg_temp as $$
+  with puntos as (
+    select
+      h.viaje_id, h.lat, h.lng, h.registrado_en,
+      lag(h.viaje_id)      over w as viaje_prev,
+      lag(h.lat)           over w as lat_prev,
+      lag(h.lng)           over w as lng_prev,
+      lag(h.registrado_en) over w as t_prev
+    from public.ubicaciones_historial h
+    where h.chofer_id = p_chofer
+      and h.registrado_en > now() - interval '7 days'
+    window w as (order by h.registrado_en)
+  ),
+  tramos as (
+    select
+      public.distancia_km(lat_prev, lng_prev, lat, lng) as km,
+      extract(epoch from (registrado_en - t_prev)) / 3600.0 as horas
+    from puntos
+    where t_prev is not null
+      and viaje_prev = viaje_id
+      and registrado_en - t_prev between interval '5 seconds' and interval '120 seconds'
+  ),
+  en_movimiento as (
+    select km, horas from tramos
+    where horas > 0 and km / horas between 3 and 90
+  )
+  select case
+    when count(*) >= 30 then least(60, greatest(5, round((sum(km) / sum(horas))::numeric, 1)))
+  end
+  from en_movimiento;
+$$;
+
+revoke execute on function public.velocidad_calibrada_kmh(uuid) from public, anon, authenticated;
+
+-- ------------------------------------------------------------
+-- 5) RPC eta_mi_guia: hora estimada de llegada para el cliente dueño
+--    ETA = Σ(dᵢ × 1,3 ÷ v) + (paradas antes) × 5 min, desde la última posición GPS.
+-- ------------------------------------------------------------
+create or replace function public.eta_mi_guia(p_guia uuid) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  c_factor   constant numeric := 1.3;   -- factor de rodeo del prototipo
+  c_servicio constant integer := 5;     -- minutos por parada previa
+  c_vel_base constant numeric := 20;    -- km/h mientras no haya calibración
+  g  public.guias;
+  v  public.viajes;
+  u  public.ubicaciones;
+  r  record;
+  v_lat double precision;
+  v_lng double precision;
+  v_km double precision := 0;
+  v_antes integer := 0;
+  v_sin_coord integer := 0;
+  v_vel numeric;
+  v_calibrada boolean;
+  v_min integer;
+begin
+  if auth.uid() is null then
+    raise exception 'Inicia sesión para ver la hora estimada';
+  end if;
+  if public.mi_rol() is distinct from 'cliente' then
+    raise exception 'Solo los clientes consultan la hora estimada de su envío';
+  end if;
+
+  select * into g from public.guias where id = p_guia and cliente_id = auth.uid();
+  if not found then
+    raise exception 'Guía no encontrada o no vinculada a tu cuenta';
+  end if;
+
+  if g.estado <> 'en_ruta' or g.viaje_id is null then
+    return jsonb_build_object('disponible', false, 'motivo', 'no_en_ruta', 'estado', g.estado);
+  end if;
+
+  select * into v from public.viajes where id = g.viaje_id;
+  if not found or v.estado <> 'en_ruta' or v.chofer_id is null then
+    return jsonb_build_object('disponible', false, 'motivo', 'no_en_ruta', 'estado', g.estado);
+  end if;
+
+  -- Paradas pendientes antes de la mía (solo se cuentan; sus datos no salen de aquí)
+  select count(*) into v_antes
+  from public.guias x
+  where x.viaje_id = v.id and x.estado = 'en_ruta'
+    and x.orden_parada < g.orden_parada;
+
+  if g.lat is null or g.lng is null then
+    return jsonb_build_object(
+      'disponible', false, 'motivo', 'sin_coordenadas',
+      'paradas_antes', v_antes, 'estado', g.estado
+    );
+  end if;
+
+  select * into u from public.ubicaciones where chofer_id = v.chofer_id;
+  if not found then
+    return jsonb_build_object(
+      'disponible', false, 'motivo', 'sin_gps',
+      'paradas_antes', v_antes, 'estado', g.estado,
+      'destino_lat', g.lat, 'destino_lng', g.lng
+    );
+  end if;
+
+  -- Recorrido: chófer → paradas previas con coordenadas → mi parada
+  v_lat := u.lat;
+  v_lng := u.lng;
+  for r in
+    select x.lat, x.lng
+    from public.guias x
+    where x.viaje_id = v.id and x.estado = 'en_ruta'
+      and x.orden_parada < g.orden_parada
+    order by x.orden_parada
+  loop
+    if r.lat is null or r.lng is null then
+      v_sin_coord := v_sin_coord + 1;   -- cuenta su tiempo de servicio, no su distancia
+    else
+      v_km := v_km + public.distancia_km(v_lat, v_lng, r.lat, r.lng);
+      v_lat := r.lat;
+      v_lng := r.lng;
+    end if;
+  end loop;
+  v_km := (v_km + public.distancia_km(v_lat, v_lng, g.lat, g.lng)) * c_factor;
+
+  v_vel := public.velocidad_calibrada_kmh(v.chofer_id);
+  v_calibrada := v_vel is not null;
+  v_vel := coalesce(v_vel, c_vel_base);
+
+  v_min := ceil((v_km / v_vel) * 60 + v_antes * c_servicio)::integer;
+
+  return jsonb_build_object(
+    'disponible', true,
+    'paradas_antes', v_antes,
+    'paradas_sin_coordenadas', v_sin_coord,
+    'distancia_km', round(v_km::numeric, 2),
+    'minutos', v_min,
+    'eta', now() + make_interval(mins => v_min),
+    'velocidad_kmh', v_vel,
+    'velocidad_calibrada', v_calibrada,
+    'servicio_min', c_servicio,
+    'gps_actualizado', u.actualizado,
+    'destino_lat', g.lat,
+    'destino_lng', g.lng
+  );
+end $$;
+
+revoke execute on function public.eta_mi_guia(uuid) from public, anon;
+grant execute on function public.eta_mi_guia(uuid) to authenticated;
+
+-- ------------------------------------------------------------
+-- 6) RPC indicadores_gestion (tabla 13 del documento)
+--    p_recinto NULL: el recinto propio (o todos, solo para superadmin).
+--    Fechas en hora de Bolivia. Rango máximo: 366 días.
+-- ------------------------------------------------------------
+create or replace function public.indicadores_gestion(
+  p_recinto uuid,
+  p_desde date,
+  p_hasta date
+) returns jsonb
+language plpgsql stable security definer set search_path = public, pg_temp as $$
+declare
+  v_rol text := public.mi_rol();
+  v_recinto uuid;
+  v_todos boolean := false;
+  v_recibidas jsonb;
+  v_salidas jsonb;
+  v_choferes jsonb;
+  v_gps jsonb;
+  v_dias jsonb;
+begin
+  if v_rol is null or v_rol not in ('admin', 'logistica', 'superadmin') then
+    raise exception 'Sin permiso';
+  end if;
+  if p_desde is null or p_hasta is null or p_hasta < p_desde then
+    raise exception 'Revisa el rango de fechas: la fecha final no puede ser anterior a la inicial';
+  end if;
+  if p_hasta - p_desde > 366 then
+    raise exception 'El rango de fechas no puede superar un año';
+  end if;
+
+  if v_rol = 'superadmin' then
+    v_recinto := p_recinto;
+    v_todos := p_recinto is null;
+  else
+    v_recinto := public.mi_recinto();
+    if v_recinto is null or (p_recinto is not null and p_recinto <> v_recinto) then
+      raise exception 'Sin permiso';
+    end if;
+  end if;
+
+  -- Guías recibidas en el período: volumen, incidencias y caja
+  select jsonb_build_object(
+    'total',        count(*),
+    'entregadas',   count(*) filter (where estado = 'entregada'),
+    'en_ruta',      count(*) filter (where estado = 'en_ruta'),
+    'pendientes',   count(*) filter (where estado in ('enviada_a_logistica', 'asignada')),
+    'incidencia',   count(*) filter (where estado = 'incidencia'),
+    'pct_incidencia', case when count(*) > 0
+      then round(100.0 * count(*) filter (where estado = 'incidencia') / count(*), 1) end,
+    'cobrado',      coalesce(sum(costo) filter (where pagada), 0),
+    'por_cobrar',   coalesce(sum(costo) filter (where not pagada), 0)
+  ) into v_recibidas
+  from public.guias
+  where (v_todos or recinto_id = v_recinto)
+    and fecha_recepcion between p_desde and p_hasta;
+
+  -- Guías de viajes que salieron en el período: cumplimiento y tiempo de entrega
+  select jsonb_build_object(
+    'viajes',        count(distinct v.id),
+    'guias_en_ruta', count(g.id),
+    'entregadas',    count(g.id) filter (where g.estado = 'entregada'),
+    'pct_entregas',  case when count(g.id) > 0
+      then round(100.0 * count(g.id) filter (where g.estado = 'entregada') / count(g.id), 1) end,
+    'tiempo_promedio_min', round(avg(extract(epoch from (g.entregada_at - v.salida_at)) / 60.0)
+      filter (where g.estado = 'entregada' and g.entregada_at >= v.salida_at)::numeric, 1),
+    'tiempo_mediana_min', round((percentile_cont(0.5) within group (
+      order by extract(epoch from (g.entregada_at - v.salida_at)) / 60.0)
+      filter (where g.estado = 'entregada' and g.entregada_at >= v.salida_at))::numeric, 1)
+  ) into v_salidas
+  from public.viajes v
+  join public.guias g on g.viaje_id = v.id
+  where (v_todos or v.recinto_id = v_recinto)
+    and v.salida_at is not null
+    and (v.salida_at at time zone 'America/La_Paz')::date between p_desde and p_hasta;
+
+  -- Desempeño por chófer en el período (con la velocidad calibrada si existe)
+  select coalesce(jsonb_agg(fila order by fila->>'nombre'), '[]'::jsonb) into v_choferes
+  from (
+    select jsonb_build_object(
+      'chofer_id', p.id,
+      'nombre', p.nombres || coalesce(' ' || p.apellidos, ''),
+      'viajes', count(distinct v.id),
+      'entregas', count(g.id) filter (where g.estado = 'entregada'),
+      'tiempo_promedio_min', round(avg(extract(epoch from (g.entregada_at - v.salida_at)) / 60.0)
+        filter (where g.estado = 'entregada' and g.entregada_at >= v.salida_at)::numeric, 1),
+      'velocidad_kmh', public.velocidad_calibrada_kmh(p.id)
+    ) as fila
+    from public.viajes v
+    join public.perfiles p on p.id = v.chofer_id
+    left join public.guias g on g.viaje_id = v.id
+    where (v_todos or v.recinto_id = v_recinto)
+      and v.salida_at is not null
+      and (v.salida_at at time zone 'America/La_Paz')::date between p_desde and p_hasta
+    group by p.id, p.nombres, p.apellidos
+  ) t;
+
+  -- Frescura del GPS de los chóferes que están en ruta AHORA
+  select jsonb_build_object(
+    'en_ruta',   count(*),
+    'con_senal', count(*) filter (where u.actualizado > now() - interval '60 seconds'),
+    'sin_senal', count(*) filter (where u.actualizado is null or u.actualizado <= now() - interval '60 seconds'),
+    'detalle', coalesce(jsonb_agg(jsonb_build_object(
+      'chofer_id', p.id,
+      'nombre', p.nombres || coalesce(' ' || p.apellidos, ''),
+      'segundos', case when u.actualizado is not null
+        then floor(extract(epoch from (now() - u.actualizado)))::integer end
+    ) order by p.nombres), '[]'::jsonb)
+  ) into v_gps
+  from public.viajes v
+  join public.perfiles p on p.id = v.chofer_id
+  left join public.ubicaciones u on u.chofer_id = v.chofer_id
+  where (v_todos or v.recinto_id = v_recinto)
+    and v.estado = 'en_ruta';
+
+  -- Serie diaria (recibidas y entregadas por día)
+  select coalesce(jsonb_agg(jsonb_build_object(
+    'fecha', d.dia,
+    'recibidas', (select count(*) from public.guias g
+                  where (v_todos or g.recinto_id = v_recinto) and g.fecha_recepcion = d.dia),
+    'entregadas', (select count(*) from public.guias g
+                   where (v_todos or g.recinto_id = v_recinto)
+                     and g.entregada_at is not null
+                     and (g.entregada_at at time zone 'America/La_Paz')::date = d.dia)
+  ) order by d.dia), '[]'::jsonb) into v_dias
+  from (
+    select gs::date as dia
+    from generate_series(p_desde::timestamp, p_hasta::timestamp, interval '1 day') as gs
+  ) as d;
+
+  return jsonb_build_object(
+    'recinto_id', v_recinto,
+    'desde', p_desde,
+    'hasta', p_hasta,
+    'recibidas', v_recibidas,
+    'salidas', v_salidas,
+    'choferes', v_choferes,
+    'gps', v_gps,
+    'por_dia', v_dias,
+    'generado_en', now()
+  );
+end $$;
+
+revoke execute on function public.indicadores_gestion(uuid, date, date) from public, anon;
+grant execute on function public.indicadores_gestion(uuid, date, date) to authenticated;
+
+-- ------------------------------------------------------------
+-- 7) Recargar la caché de PostgREST (columnas y funciones nuevas)
+-- ------------------------------------------------------------
+notify pgrst, 'reload schema';
+
+-- ------------------------------------------------------------
+-- 8) Comprobación (opcional, solo lectura)
+-- ------------------------------------------------------------
+-- select column_name from information_schema.columns
+--  where table_schema = 'public' and table_name = 'recintos' and column_name in ('lat', 'lng');
+-- select tgname, tgenabled from pg_trigger where tgname = 'registrar_historial_ubicacion';
+-- select proname, proacl from pg_proc p join pg_namespace n on n.oid = p.pronamespace
+--  where n.nspname = 'public'
+--    and p.proname in ('eta_mi_guia', 'indicadores_gestion', 'purgar_historial_ubicaciones');
+
 commit;
 
 -- ============================================================
@@ -1502,4 +2659,17 @@ select
   to_regprocedure('public.rastrear_guia_codigo(text)') is not null     as rastrear_guia_codigo,
   to_regprocedure('public.vincular_guia_codigo(text)') is not null     as vincular_guia_codigo,
   to_regprocedure('public.reordenar_paradas(uuid,uuid[])') is not null as reordenar_paradas,
-  to_regprocedure('public.reparar_mi_perfil()') is not null            as reparar_mi_perfil;
+  to_regprocedure('public.reparar_mi_perfil()') is not null            as reparar_mi_perfil,
+  to_regclass('public.solicitudes_ubicacion') is not null             as solicitudes_ubicacion,
+  to_regprocedure('public.solicitar_ubicacion(uuid,text)') is not null as solicitar_ubicacion,
+  to_regprocedure('public.marcar_solicitud_vista(uuid)') is not null   as marcar_solicitud_vista,
+  to_regprocedure('public.atender_solicitudes_ubicacion(uuid)') is not null as atender_solicitudes_ubicacion,
+  -- [BE · BASE DE DATOS] Migración 013 (cierre del proyecto, versión 1.1)
+  exists (
+    select 1 from information_schema.columns
+    where table_schema = 'public' and table_name = 'recintos' and column_name = 'lat'
+  )                                                                    as recintos_lat_lng,
+  to_regclass('public.ubicaciones_historial') is not null              as ubicaciones_historial,
+  to_regprocedure('public.eta_mi_guia(uuid)') is not null              as eta_mi_guia,
+  to_regprocedure('public.indicadores_gestion(uuid,date,date)') is not null as indicadores_gestion,
+  to_regprocedure('public.purgar_historial_ubicaciones(integer)') is not null as purgar_historial;

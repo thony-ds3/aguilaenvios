@@ -1,6 +1,6 @@
 // [FE] Chófer · Mi ruta (móvil, sin barra inferior): paradas en orden con mapa, GPS en vivo,
 // pantalla encendida y confirmación de entregas. El superadmin ve una versión de supervisión (solo lectura).
-import { useState, type ReactNode } from 'react';
+import { useEffect, useRef, useState, type ReactNode } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { LayoutEscritorio } from '@/components/LayoutEscritorio';
 import { Alerta, Boton, CabeceraNaranja, Cargando, ChipEstado, ErrorMsg, Tarjeta, Vacio } from '@/components/ui';
@@ -10,10 +10,15 @@ import { useAuth } from '@/hooks/useAuth';
 import { useRecinto } from '@/hooks/useRecinto';
 import { useAhora } from '@/hooks/useRealtime';
 import { useUbicacionEnVivo } from '@/hooks/useRastreo';
+import {
+  useAtenderSolicitudes,
+  useMarcarSolicitudVista,
+  useSolicitudesChofer,
+} from '@/hooks/useSolicitudes';
 import { MODO_PRUEBA, RUTA_PRUEBA, useUbicacion, type Punto } from '@/hooks/useUbicacion';
 import { useChoferes, useConfirmarEntrega, useParadas, useViajeDelChofer, useViajes } from '@/hooks/useViaje';
 import { formatearFecha, haceCuanto, nombreCompleto } from '@/lib/formato';
-import type { Parada } from '@/lib/tipos';
+import type { Parada, SolicitudUbicacion } from '@/lib/tipos';
 
 function puntosDe(paradas: Parada[]): PuntoParada[] {
   return paradas.flatMap((p, i) =>
@@ -63,11 +68,65 @@ function RutaChofer() {
   const ahora = useAhora(1000);
   const [porConfirmar, setPorConfirmar] = useState<string | null>(null);
   const [finalizada, setFinalizada] = useState(false);
+  const solicitudes = useSolicitudesChofer(enRuta ? (datos?.id ?? null) : null);
+  const marcarVista = useMarcarSolicitudVista();
+  const atender = useAtenderSolicitudes();
+  const [avisosActivos, setAvisosActivos] = useState(
+    () => typeof Notification !== 'undefined' && Notification.permission === 'granted',
+  );
+  const solicitudesPrevias = useRef(0);
+  const atendiendoRef = useRef(false);
 
   const lista = paradas.data ?? [];
   const pendientes = lista.filter((p) => p.estado !== 'entregada');
   const puntos = puntosDe(lista);
   const proxima = pendientes[0] ?? null;
+
+  const paradaDe = (s: SolicitudUbicacion): Parada | null =>
+    lista.find((p) => p.guia_id === s.guia_id) ?? null;
+
+  // Aviso local cuando llega una solicitud nueva (si el chófer ya dio permiso).
+  useEffect(() => {
+    const activas = solicitudes.data ?? [];
+    if (activas.length > solicitudesPrevias.current) {
+      const nueva = activas[activas.length - 1];
+      const parada = nueva ? lista.find((p) => p.guia_id === nueva.guia_id) : null;
+      if (typeof Notification !== 'undefined' && Notification.permission === 'granted') {
+        try {
+          new Notification('Solicitud de ubicación', {
+            body: `${parada?.numero ?? 'Un cliente'} pide que compartas tu ubicación.`,
+            tag: 'ae-solicitud-ubicacion',
+          });
+        } catch {
+          // Algunos navegadores no permiten Notification fuera de un service worker.
+        }
+      }
+    }
+    solicitudesPrevias.current = activas.length;
+  }, [solicitudes.data, lista]);
+
+  // Al empezar a compartir el GPS se responden todas las solicitudes activas.
+  useEffect(() => {
+    if (!gps.compartiendo || !datos?.id) return;
+    const activas = solicitudes.data ?? [];
+    if (activas.length === 0 || atendiendoRef.current) return;
+    atendiendoRef.current = true;
+    atender.mutate(datos.id, {
+      onSettled: () => {
+        atendiendoRef.current = false;
+      },
+    });
+  }, [gps.compartiendo, datos?.id, solicitudes.data, atender.mutate]);
+
+  const pedirAvisos = async () => {
+    if (typeof Notification === 'undefined') return;
+    try {
+      const permiso = await Notification.requestPermission();
+      setAvisosActivos(permiso === 'granted');
+    } catch {
+      setAvisosActivos(false);
+    }
+  };
 
   const entregar = async (guiaId: string) => {
     try {
@@ -87,7 +146,7 @@ function RutaChofer() {
   };
 
   const salir = async () => {
-    gps.detener();
+    gps.detenerManual();
     await cerrarSesion();
     navigate('/login', { replace: true });
   };
@@ -120,6 +179,64 @@ function RutaChofer() {
           </Alerta>
         ) : null}
 
+        {datos && enRuta && !gps.compartiendo ? (
+          <Alerta tipo="info">
+            <span className="font-bold">Activa tu ubicación para que el cliente vea su pedido.</span>{' '}
+            Toca “Compartir ubicación” en la tarjeta de abajo. Si ya lo autorizaste antes, se activará sola.
+          </Alerta>
+        ) : null}
+
+        {datos && enRuta && solicitudes.data && solicitudes.data.length > 0 ? (
+          <Tarjeta className="space-y-3 border-brand/40 bg-soft/60">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <h2 className="text-lg font-extrabold text-ink">Solicitudes de ubicación</h2>
+              <Chip tono="pend">{solicitudes.data.length}</Chip>
+            </div>
+            <p className="text-sm text-ink-2">
+              {gps.compartiendo
+                ? 'Ya compartes tu ubicación. Estas solicitudes se marcarán como atendidas.'
+                : 'El cliente quiere ver dónde está su pedido. Activa tu ubicación para responder.'}
+            </p>
+            <ul className="space-y-2">
+              {solicitudes.data.map((s) => {
+                const parada = paradaDe(s);
+                return (
+                  <li key={s.id} className="rounded-[14px] border border-line bg-white p-3">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="font-extrabold text-ink">{parada?.numero ?? 'Guía'}</p>
+                      <Chip tono={s.estado === 'vista' ? 'ok' : 'pend'}>
+                        {s.estado === 'vista' ? 'Vista' : 'Nueva'}
+                      </Chip>
+                    </div>
+                    <p className="text-sm text-ink-2">{parada?.destinatario ?? 'Cliente'}</p>
+                    <p className="text-xs text-ink-2">Pedida {haceCuanto(s.creada_en, ahora)}</p>
+                    {s.mensaje ? <p className="mt-1 text-sm text-ink">“{s.mensaje}”</p> : null}
+                    {!gps.compartiendo ? (
+                      <Boton
+                        className="mt-2 w-full"
+                        disabled={gps.estado === 'solicitando'}
+                        onClick={() => {
+                          if (s.estado === 'pendiente') marcarVista.mutate(s.id);
+                          gps.iniciar();
+                        }}
+                      >
+                        {gps.estado === 'solicitando' ? 'Activando GPS…' : 'Compartir ubicación'}
+                      </Boton>
+                    ) : null}
+                  </li>
+                );
+              })}
+            </ul>
+            {!avisosActivos && typeof Notification !== 'undefined' && Notification.permission === 'default' ? (
+              <Boton variante="secundaria" className="w-full" onClick={() => void pedirAvisos()}>
+                Activar avisos del navegador
+              </Boton>
+            ) : null}
+            {marcarVista.isError ? <Alerta tipo="error">{marcarVista.error.message}</Alerta> : null}
+            {atender.isError ? <Alerta tipo="error">{atender.error.message}</Alerta> : null}
+          </Tarjeta>
+        ) : null}
+
         {datos && enRuta ? (
           <Tarjeta className="space-y-3">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -144,9 +261,17 @@ function RutaChofer() {
             ) : (
               <p className="text-sm text-ink-2">
                 Al tocar "Compartir ubicación", el navegador te pedirá permiso para usar el GPS. Tu posición se envía solo
-                mientras la ruta está activa, para que el cliente vea por dónde va su pedido.
+                mientras la ruta está activa, para que el cliente vea por dónde va su pedido. Si ya autorizaste el permiso
+                antes, se activará automáticamente al entrar a la ruta.
               </p>
             )}
+
+            {gps.estado === 'solicitando' ? (
+              <Alerta tipo="info">
+                Acepta el permiso de ubicación del navegador. Si no aparece el aviso, revisa el candado de la barra de
+                direcciones, en Permisos &gt; Ubicación.
+              </Alerta>
+            ) : null}
 
             {gps.compartiendo && !gps.pantallaActiva ? (
               <p className="text-sm font-bold text-red-800">
@@ -161,8 +286,8 @@ function RutaChofer() {
             ) : null}
 
             {gps.compartiendo ? (
-              <Boton variante="peligro" className="w-full" onClick={gps.detener}>
-                Detener ruta
+              <Boton variante="peligro" className="w-full" onClick={gps.detenerManual}>
+                Dejar de compartir ubicación
               </Boton>
             ) : (
               <Boton className="w-full" onClick={gps.iniciar}>

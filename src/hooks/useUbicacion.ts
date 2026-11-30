@@ -12,6 +12,10 @@ export const MODO_PRUEBA: boolean = import.meta.env.DEV && import.meta.env.VITE_
 
 const INTERVALO_MS = 4500;
 
+// Si el chófer ya autorizó el GPS una vez, la próxima vez que entre a una ruta
+// activa se reanuda solo (el navegador ya no vuelve a preguntar el permiso).
+const CLAVE_CONSENTIMIENTO = 'ae.gps.consentimiento';
+
 export interface Punto {
   lat: number;
   lng: number;
@@ -107,15 +111,28 @@ export function useUbicacion(choferId: string | null, rutaActiva: boolean) {
         setPosicion(p);
         setErrorGps(null);
         setEstado('compartiendo');
+        // El permiso ya fue concedido: la próxima ruta puede reanudarse sola.
+        try {
+          localStorage.setItem(CLAVE_CONSENTIMIENTO, '1');
+        } catch {
+          // Modo privado o almacenamiento bloqueado: no es crítico.
+        }
       },
       (err) => {
         if (err.code === err.PERMISSION_DENIED) {
           detenerRef.current();
+          try {
+            localStorage.removeItem(CLAVE_CONSENTIMIENTO);
+          } catch {
+            // Sin almacenamiento: no se puede recordar el consentimiento.
+          }
           setErrorGps(
             'Permiso de ubicación denegado. Actívalo en el candado de la barra de direcciones (Permisos > Ubicación) y vuelve a tocar "Compartir ubicación".',
           );
         } else if (err.code === err.POSITION_UNAVAILABLE) {
           setErrorGps('Sin señal GPS. Activa la ubicación del teléfono y sal a un lugar despejado; se reintenta solo.');
+        } else if (err.code === err.TIMEOUT) {
+          setErrorGps('El GPS no respondió a tiempo. Mantén la página abierta y sal a un lugar despejado; se reintenta solo.');
         } else {
           setErrorGps('El GPS está tardando en responder. Se sigue intentando; mantén la página abierta.');
         }
@@ -157,6 +174,8 @@ export function useUbicacion(choferId: string | null, rutaActiva: boolean) {
     setPantallaActiva(false);
     setSimulando(false);
     setEstado('detenido');
+    setErrorGps(null);
+    setAviso(null);
   }, []);
 
   useEffect(() => {
@@ -187,6 +206,34 @@ export function useUbicacion(choferId: string | null, rutaActiva: boolean) {
     arrancarReloj();
     void pedirPantalla();
   }, [choferId, rutaActiva, detener, observar, arrancarReloj, pedirPantalla]);
+
+  // Reanudación automática: si el chófer ya concedió el permiso en una ruta
+  // anterior, al entrar a una ruta activa se empieza a compartir sin tocar nada.
+  const autoRef = useRef(false);
+  useEffect(() => {
+    if (autoRef.current || !choferId || !rutaActiva) return;
+    if (!window.isSecureContext || !('geolocation' in navigator)) return;
+    let consentimiento = false;
+    try {
+      consentimiento = localStorage.getItem(CLAVE_CONSENTIMIENTO) === '1';
+    } catch {
+      consentimiento = false;
+    }
+    if (!consentimiento) return;
+    autoRef.current = true;
+    iniciar();
+  }, [choferId, rutaActiva, iniciar]);
+
+  // Detener manualmente olvida el consentimiento para que la app no vuelva a
+  // encender el GPS sola en la siguiente ruta sin que el chófer lo pida.
+  const detenerManual = useCallback(() => {
+    try {
+      localStorage.removeItem(CLAVE_CONSENTIMIENTO);
+    } catch {
+      // Sin almacenamiento: igual se detiene el envío.
+    }
+    detener();
+  }, [detener]);
 
   // Modo prueba: mueve un punto por una ruta predefinida escribiendo en `ubicaciones`
   const simular = useCallback(
@@ -250,6 +297,7 @@ export function useUbicacion(choferId: string | null, rutaActiva: boolean) {
     simulando,
     iniciar,
     detener,
+    detenerManual,
     simular,
   };
 }

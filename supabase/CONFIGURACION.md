@@ -15,11 +15,21 @@ Pasos que se hacen una sola vez en el panel de Supabase y con la CLI. Nada de es
 9. `migrations/009_blindar_privilegios.sql`: **obligatoria**. Triggers que impiden que un cliente se cambie el `rol` en `perfiles`, que un chófer reporte la ubicación de otro, que se reasignen viajes ajenos y que un cliente registre pagos, aunque una política RLS sea demasiado amplia.
 10. `migrations/010_realtime_y_politicas.sql`: **obligatoria para GPS y tiempo real**. Publica `guias`, `viajes` y `ubicaciones` en `supabase_realtime`, activa `replica identity full`, agrega políticas de lectura estrechas para cliente/chófer y pone las vistas `resumen_cliente` y `paradas_chofer` en `security_invoker = true`.
 11. `migrations/011_perfil_automatico.sql`: **obligatoria**. Recrea `handle_new_user` (alta automática de perfil) y crea `reparar_mi_perfil()`, que la app llama si una cuenta quedó sin perfil.
-12. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
+12. `migrations/012_correcciones_y_solicitudes.sql`: **obligatoria**. Numeración robusta de guías, índice único de `ubicaciones(chofer_id)` y tabla `solicitudes_ubicacion` (el cliente pide al chófer que comparta su GPS). La app ya usa esta tabla.
+13. `migrations/013_cierre_proyecto.sql`: **[BE · BASE DE DATOS] versión 1.1, obligatoria para las funciones nuevas**. Ubicación opcional del recinto (`recintos.lat/lng`), historial de posiciones del chófer con retención de 30 días, RPC `eta_mi_guia` (hora estimada para el cliente) e `indicadores_gestion` (pantalla Indicadores).
+14. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
 
-Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–011 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
+Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–013 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
 
-Después de aplicar todo, ejecuta `diagnostico_rls.sql` (solo lectura) en el SQL Editor. La sección 8 debe mostrar `existe = true` en todas las filas y la sección 12 debe mostrar `true` en todas las columnas.
+Después de aplicar todo, ejecuta `diagnostico_rls.sql` (solo lectura) en el SQL Editor. La sección 8 debe mostrar `existe = true` en todas las filas y las secciones 12 y 16 deben mostrar `true` en todas las columnas.
+
+**Pruebas locales antes de producción (opcional).** `scripts/probar-sql.sh` crea una base temporal en un PostgreSQL 16 local que simula Supabase, aplica `APLICAR_TODO.sql` dos veces (debe ser idempotente) y ejecuta `supabase/pruebas/10_pruebas_013.sql`: cada comprobación imprime `OK …`. No toca el proyecto de Supabase.
+
+**[BE · BASE DE DATOS] Después de la 013:**
+
+- **Ubicación del recinto:** el superadmin la marca en *Recintos* (clic en el mapa). Sin ella, el agente «Sugerir orden» funciona igual, pero elige también la primera parada.
+- **Purga del historial de posiciones:** si el proyecto tiene la extensión `pg_cron` (Database > Extensions), la migración programa la purga diaria (`ae_purgar_historial_ubicaciones`, 04:15 UTC, 30 días). Si no la tiene, actívala y vuelve a ejecutar la 013, o ejecuta a mano como superadmin: `select public.purgar_historial_ubicaciones(30);`.
+- El historial **no** se publica en Realtime: no consume mensajes del plan gratuito.
 
 Después de aplicar todo, ejecuta `diagnostico_rls.sql` (solo lectura) en el SQL Editor. También revisa que existan las vistas, columnas y funciones RPC que invoca la aplicación. El esquema que compartiste solo lista las tablas; por sí solo no define esas dependencias.
 
@@ -37,6 +47,36 @@ Luego revisa:
 - **Trigger `on_auth_user_created`** en `auth.users` y RPC `reparar_mi_perfil()` existentes.
 
 El script también lista perfiles huérfanos, funciones `SECURITY DEFINER` sin `search_path`, políticas potencialmente abiertas y permisos de `anon`.
+
+## 1.b [BE · BASE DE DATOS] Proyecto de ensayo (base nueva, sin tocar el proyecto en uso)
+
+Para probar o mostrar el sistema en un proyecto de Supabase aparte, usa `supabase/instalacion_nueva/` (instrucciones en su `LEEME.md`):
+
+- `01_INSTALACION_COMPLETA.sql` instala todo (esquema base reconstruido + 002–013) y **se detiene si la base ya tiene tablas**.
+- `02_datos_ensayo.sql` carga datos de prueba y **se detiene si hay datos que no son de ensayo**.
+- La app se arranca contra el ensayo con `npm run dev:ensayo` y `.env.ensayo.local`.
+
+**No ejecutes `01_INSTALACION_COMPLETA.sql` en el proyecto en uso:** para ese proyecto existe `APLICAR_TODO.sql`. Aunque lo ejecutes por error, la protección no aplica nada.
+
+## 1.c [BE · SERVIDOR (Edge Function)] «No hubo respuesta / No se pudo conectar con la función crear-usuario»
+
+Ejecuta en la carpeta del sistema (no crea nada; hace una consulta y un POST sin sesión):
+
+```powershell
+npm run diagnosticar:funcion              # proyecto de .env.local
+npm run diagnosticar:funcion -- --ensayo  # proyecto de .env.ensayo.local
+npm run diagnosticar:funcion -- --origen https://la-direccion-exacta-de-tu-navegador
+```
+
+Indica la causa y el comando para corregirla:
+
+| Diagnóstico | Corrección |
+|---|---|
+| No está desplegada en ese proyecto | `.\scripts\desplegar-funcion.ps1 -Proyecto <ref>` |
+| «Verify JWT» activado | Redesplegar con el script (usa `--no-verify-jwt`) o desactivarlo en Edge Functions > crear-usuario > Details |
+| Origen no autorizado | `.\scripts\desplegar-funcion.ps1 -Proyecto <ref> -Origenes "<origen>,https://aguilaenvios.onrender.com,http://localhost:5173"` |
+| Falta la clave secreta | `supabase secrets set AE_SECRET_KEY=sb_secret_... --project-ref <ref>` |
+| No arranca (5xx) | Edge Functions > crear-usuario > Logs |
 
 ## 2. Autenticación
 

@@ -47,6 +47,11 @@ const SEC_SUPER: Seccion = {
     { to: '/superadmin/auditoria', label: 'Auditoría' },
   ],
 };
+// [FE · SISTEMA] v1.1: indicadores de gestión (tabla 13 del documento)
+const SEC_GESTION: Seccion = {
+  titulo: 'Gestión',
+  items: [{ to: '/gestion/indicadores', label: 'Indicadores' }],
+};
 const SEC_CLIENTE: Seccion = {
   titulo: 'Vista cliente',
   items: [
@@ -58,11 +63,11 @@ const SEC_CLIENTE: Seccion = {
 
 // El superadmin ve todas las vistas de los demás roles desde su menú
 const SECCIONES_POR_ROL: Record<string, Seccion[]> = {
-  superadmin: [SEC_SUPER, SEC_RECEPCION, SEC_LOGISTICA, SEC_CHOFER, SEC_ADMIN, SEC_CLIENTE],
+  superadmin: [SEC_SUPER, SEC_GESTION, SEC_RECEPCION, SEC_LOGISTICA, SEC_CHOFER, SEC_ADMIN, SEC_CLIENTE],
   recepcion: [SEC_RECEPCION],
-  logistica: [SEC_LOGISTICA],
+  logistica: [SEC_LOGISTICA, SEC_GESTION],
   chofer: [SEC_CHOFER],
-  admin: [SEC_ADMIN],
+  admin: [SEC_ADMIN, SEC_GESTION],
   cliente: [SEC_CLIENTE],
 };
 

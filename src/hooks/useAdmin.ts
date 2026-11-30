@@ -49,6 +49,15 @@ export interface NuevoUsuario {
   recinto_id: string | null;
 }
 
+// [FE · SISTEMA] v1.1: proyecto de Supabase al que apunta la app (para los mensajes de la función)
+function proyectoSupabase(): string {
+  try {
+    return new URL(import.meta.env.VITE_SUPABASE_URL ?? '').hostname.split('.')[0] || 'sin configurar';
+  } catch {
+    return 'sin configurar';
+  }
+}
+
 async function mensajeDeFuncion(error: unknown): Promise<string> {
   if (error instanceof FunctionsHttpError) {
     const respuesta = error.context as Response;
@@ -61,8 +70,20 @@ async function mensajeDeFuncion(error: unknown): Promise<string> {
     }
     return 'El servidor rechazó la solicitud. Inténtalo de nuevo.';
   }
-  if (error instanceof FunctionsFetchError || error instanceof FunctionsRelayError) {
-    return 'No se pudo conectar con la función crear-usuario. Verifica que esté desplegada en Supabase.';
+  // [FE · SISTEMA] v1.1: mensajes con el proyecto y la causa probable. Desde esta versión, un
+  // origen no autorizado o una clave mal configurada llegan como FunctionsHttpError con su motivo.
+  if (typeof navigator !== 'undefined' && !navigator.onLine) {
+    return 'No hay conexión a internet. Revisa la red e inténtalo de nuevo.';
+  }
+  if (error instanceof FunctionsRelayError) {
+    return `La función crear-usuario del proyecto ${proyectoSupabase()} no pudo arrancar. Revisa en Supabase: Edge Functions > crear-usuario > Logs.`;
+  }
+  if (error instanceof FunctionsFetchError) {
+    return (
+      `No hubo respuesta de la función crear-usuario en el proyecto ${proyectoSupabase()}. ` +
+      'Lo más común: no está desplegada en ESE proyecto o quedó con «Verify JWT» activado. ' +
+      'Para saber cuál, ejecuta en la carpeta del sistema: npm run diagnosticar:funcion'
+    );
   }
   return traducirError(error);
 }
@@ -88,6 +109,9 @@ export interface DatosRecinto {
   nombre: string;
   departamento: string;
   direccion: string | null;
+  // [FE · SISTEMA] Migración 013: ubicación opcional (ambas o ninguna; la base lo exige con un CHECK)
+  lat?: number | null;
+  lng?: number | null;
   activo: boolean;
 }
 
@@ -96,7 +120,14 @@ export function useGuardarRecinto() {
   const qc = useQueryClient();
   return useMutation({
     mutationFn: async (r: DatosRecinto) => {
-      const datos = { nombre: r.nombre, departamento: r.departamento, direccion: r.direccion, activo: r.activo };
+      const datos = {
+        nombre: r.nombre,
+        departamento: r.departamento,
+        direccion: r.direccion,
+        activo: r.activo,
+        // [FE · SISTEMA] v1.1: solo se envían si el formulario las trae (compatibilidad sin migración 013)
+        ...(r.lat !== undefined ? { lat: r.lat, lng: r.lng ?? null } : {}),
+      };
       if (r.id) {
         const { data, error } = await supabase.from('recintos').update(datos).eq('id', r.id).select('id');
         if (error) throw new Error(traducirError(error));

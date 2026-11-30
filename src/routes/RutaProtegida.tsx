@@ -8,11 +8,12 @@ import { RUTA_INICIAL } from '@/theme/tokens';
 import type { Rol } from '@/lib/tipos';
 import { Cargando } from '@/components/ui';
 
-export function PantallaCarga() {
+// [FE · SISTEMA] v1.1: también es el fallback de las pantallas que se cargan bajo demanda (App.tsx)
+export function PantallaCarga({ mensaje = 'Verificando tu sesión…' }: { mensaje?: string }) {
   return (
     <div className="flex min-h-dvh items-center justify-center bg-white p-6">
       <div className="w-full max-w-sm">
-        <Cargando mensaje="Verificando tu sesión…" />
+        <Cargando mensaje={mensaje} />
       </div>
     </div>
   );

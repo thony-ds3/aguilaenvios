@@ -142,7 +142,7 @@ export default function NuevaGuiaPage() {
                 filtro={filtrarNombre}
                 etiqueta="Remitente"
                 placeholder="Nombre de quien envía"
-                ayuda="Solo letras, tildes y ñ. Sin vocales repetidas seguidas."
+                ayuda="Solo letras, tildes y ñ."
               />
               <CampoControlado
                 control={control}
@@ -150,7 +150,7 @@ export default function NuevaGuiaPage() {
                 filtro={filtrarNombre}
                 etiqueta="Destinatario"
                 placeholder="Nombre de quien recibe"
-                ayuda="Solo letras, tildes y ñ. Sin vocales repetidas seguidas."
+                ayuda="Solo letras, tildes y ñ."
               />
               <CampoControlado
                 control={control}

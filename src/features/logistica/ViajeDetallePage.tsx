@@ -1,5 +1,6 @@
 // [FE] Logística 2/4 · Detalle del viaje: guías disponibles (ventana de 2 días), agregar al viaje,
 // ordenar paradas, asignar chófer y marcar en ruta. Todo pasa por las funciones RPC de la base.
+// [FE · SISTEMA] v1.1: tarjeta «Sugerir orden» del agente planificador (A* / voraz + 2-opt).
 import { useState } from 'react';
 import { Link, useParams } from 'react-router-dom';
 import { LayoutEscritorio } from '@/components/LayoutEscritorio';
@@ -12,7 +13,9 @@ import {
   useGuiasDisponibles,
   useViaje,
 } from '@/hooks/useViaje';
+import { useRecinto } from '@/hooks/useRecinto';
 import { formatearFecha, formatearFechaHora, nombreCompleto, restarDias } from '@/lib/formato';
+import { SugerenciaOrden } from '@/features/logistica/SugerenciaOrden';
 
 export default function ViajeDetallePage() {
   const { viajeId } = useParams<{ viajeId: string }>();
@@ -22,6 +25,13 @@ export default function ViajeDetallePage() {
   const disponibles = useGuiasDisponibles(viajeId, programado);
   const choferes = useChoferes(viaje.data?.recinto_id ?? null);
   const acciones = useAccionesViaje(viajeId ?? '');
+  // [FE · SISTEMA] v1.1: punto de partida del agente = ubicación del recinto (migración 013, opcional)
+  const { recintos } = useRecinto();
+  const recintoViaje = recintos.find((r) => r.id === viaje.data?.recinto_id) ?? null;
+  const inicioAgente =
+    typeof recintoViaje?.lat === 'number' && typeof recintoViaje?.lng === 'number'
+      ? { lat: recintoViaje.lat, lng: recintoViaje.lng }
+      : null;
   const [marcadas, setMarcadas] = useState<string[]>([]);
   const [choferElegido, setChoferElegido] = useState('');
   const [aviso, setAviso] = useState<string | null>(null);
@@ -187,6 +197,18 @@ export default function ViajeDetallePage() {
             ) : null}
             {programado && faltaParaSalir ? <p className="text-sm text-ink-2">{faltaParaSalir}</p> : null}
           </Tarjeta>
+
+          {programado && paradas.length >= 2 ? (
+            <SugerenciaOrden
+              paradas={paradas}
+              inicio={inicioAgente}
+              ocupado={ocupado}
+              onAplicar={async (ids) => {
+                limpiar();
+                await acciones.reordenar.mutateAsync(ids);
+              }}
+            />
+          ) : null}
 
           <div className="grid gap-4 xl:grid-cols-2">
             <Tarjeta className="space-y-4">

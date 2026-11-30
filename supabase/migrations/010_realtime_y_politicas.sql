@@ -121,12 +121,20 @@ begin
       and i.indnkeyatts = 1
       and a.attname = 'chofer_id'
   ) then
+    -- coalesce: una fila con `actualizado` NULL nunca cumplía la comparación
+    -- y sobrevivía al borrado; luego el índice único fallaba y revertía TODO
+    -- el script. Con '-infinity' las filas NULL se tratan como las más viejas.
     delete from public.ubicaciones a
     using public.ubicaciones b
     where a.chofer_id = b.chofer_id
       and (
-        a.actualizado < b.actualizado
-        or (a.actualizado = b.actualizado and a.ctid < b.ctid)
+        coalesce(a.actualizado, '-infinity'::timestamptz)
+          < coalesce(b.actualizado, '-infinity'::timestamptz)
+        or (
+          coalesce(a.actualizado, '-infinity'::timestamptz)
+            = coalesce(b.actualizado, '-infinity'::timestamptz)
+          and a.ctid < b.ctid
+        )
       );
     create unique index if not exists ubicaciones_chofer_id_key
       on public.ubicaciones (chofer_id);

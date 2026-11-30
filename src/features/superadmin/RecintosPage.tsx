@@ -1,4 +1,6 @@
 // [FE] Superadmin 1/2 · Recintos: crear, editar y activar/desactivar (RLS: solo superadmin).
+// [FE · SISTEMA] v1.1: ubicación opcional del recinto en el mapa (migración 013), que el agente
+// «Sugerir orden» usa como punto de partida de la ruta.
 import { useState } from 'react';
 import { useForm } from 'react-hook-form';
 import { zodResolver } from '@hookform/resolvers/zod';
@@ -6,7 +8,8 @@ import { z } from 'zod';
 import { LayoutEscritorio } from '@/components/LayoutEscritorio';
 import { Campo, CampoControlado } from '@/components/Campo';
 import { Alerta, Boton, Cargando, Tarjeta, Vacio } from '@/components/ui';
-import { CELDA, ChipActivo, Selector, Tabla } from '@/components/escritorio';
+import { CELDA, Chip, ChipActivo, Selector, Tabla } from '@/components/escritorio';
+import { MapaSelector } from '@/components/Mapas';
 import { useRecinto } from '@/hooks/useRecinto';
 import { useGuardarRecinto } from '@/hooks/useAdmin';
 import { campoNombre, filtrarNombre } from '@/lib/validacion';
@@ -27,6 +30,7 @@ export default function RecintosPage() {
   const guardar = useGuardarRecinto();
   const [editando, setEditando] = useState<Recinto | null>(null);
   const [aviso, setAviso] = useState<string | null>(null);
+  const [punto, setPunto] = useState<{ lat: number; lng: number } | null>(null);
 
   const { control, register, handleSubmit, reset, formState: { errors } } = useForm<RecintoValores>({
     resolver: zodResolver(recintoSchema),
@@ -38,10 +42,12 @@ export default function RecintosPage() {
     guardar.reset();
     setEditando(r);
     reset({ nombre: r.nombre, departamento: r.departamento, direccion: r.direccion ?? '' });
+    setPunto(typeof r.lat === 'number' && typeof r.lng === 'number' ? { lat: r.lat, lng: r.lng } : null);
   };
 
   const cancelar = () => {
     setEditando(null);
+    setPunto(null);
     reset(VACIO);
   };
 
@@ -53,10 +59,18 @@ export default function RecintosPage() {
         nombre: v.nombre,
         departamento: v.departamento,
         direccion: v.direccion || null,
+        // Sin punto nuevo ni anterior no se envían lat/lng: el formulario sigue funcionando
+        // aunque la migración 013 todavía no esté aplicada.
+        ...(punto
+          ? { lat: punto.lat, lng: punto.lng }
+          : typeof editando?.lat === 'number'
+            ? { lat: null, lng: null }
+            : {}),
         activo: editando?.activo ?? true,
       });
       setAviso(editando ? `Recinto "${v.nombre}" actualizado.` : `Recinto "${v.nombre}" creado.`);
       setEditando(null);
+      setPunto(null);
       reset(VACIO);
     } catch {
       // El mensaje se muestra desde guardar.error
@@ -112,6 +126,23 @@ export default function RecintosPage() {
                 {...register('direccion')}
               />
             </div>
+            <div className="space-y-2 md:col-span-2">
+              <p className="text-sm font-bold text-ink">Ubicación en el mapa (opcional)</p>
+              <p className="text-xs text-ink-2">
+                Haz clic sobre el recinto. El agente «Sugerir orden» de logística parte de este punto.
+              </p>
+              <MapaSelector valor={punto} onCambio={setPunto} />
+              <div className="flex flex-wrap items-center justify-between gap-3">
+                <p className="text-sm text-ink">
+                  {punto ? `Punto marcado: ${punto.lat}, ${punto.lng}` : 'Sin ubicación marcada.'}
+                </p>
+                {punto ? (
+                  <Boton variante="secundaria" className="!min-h-[44px]" onClick={() => setPunto(null)}>
+                    Quitar ubicación
+                  </Boton>
+                ) : null}
+              </div>
+            </div>
           </div>
           <div className="flex flex-wrap gap-3">
             <Boton type="submit" disabled={guardar.isPending}>
@@ -132,12 +163,15 @@ export default function RecintosPage() {
       ) : null}
 
       {recintos.length > 0 ? (
-        <Tabla etiqueta="Recintos del sistema" columnas={['Nombre', 'Departamento', 'Dirección', 'Estado', 'Acciones']}>
+        <Tabla etiqueta="Recintos del sistema" columnas={['Nombre', 'Departamento', 'Dirección', 'Ubicación', 'Estado', 'Acciones']}>
           {recintos.map((r) => (
             <tr key={r.id}>
               <td className={`${CELDA} font-extrabold`}>{r.nombre}</td>
               <td className={CELDA}>{r.departamento}</td>
               <td className={CELDA}>{r.direccion ?? '—'}</td>
+              <td className={CELDA}>
+                {typeof r.lat === 'number' ? <Chip tono="ok">Marcada</Chip> : <Chip tono="pend">Sin marcar</Chip>}
+              </td>
               <td className={CELDA}>
                 <ChipActivo activo={r.activo} />
               </td>

@@ -208,3 +208,23 @@ select policyname, roles, cmd, qual
 from pg_policies
 where schemaname = 'public' and tablename = 'guias' and cmd in ('SELECT','ALL')
 order by policyname;
+
+-- ------------------------------------------------------------
+-- 16) [BE · BASE DE DATOS] Migración 013 (cierre del proyecto). Cada columna debe ser true.
+--     El historial NO debe estar en Realtime ni ser legible/escribible por anon, y la
+--     velocidad calibrada solo se usa dentro de otras funciones.
+-- ------------------------------------------------------------
+select
+  exists (select 1 from information_schema.columns
+          where table_schema = 'public' and table_name = 'recintos' and column_name = 'lat') as recintos_lat_lng,
+  coalesce((select c.relrowsecurity from pg_class c where c.oid = to_regclass('public.ubicaciones_historial')), false)
+                                                                                    as historial_con_rls,
+  not exists (select 1 from pg_publication_tables
+              where pubname = 'supabase_realtime' and tablename = 'ubicaciones_historial') as historial_fuera_de_realtime,
+  not has_table_privilege('anon', 'public.ubicaciones_historial', 'SELECT')        as anon_no_lee_historial,
+  not has_table_privilege('authenticated', 'public.ubicaciones_historial', 'INSERT') as app_no_escribe_historial,
+  exists (select 1 from pg_trigger
+          where tgname = 'registrar_historial_ubicacion' and tgenabled <> 'D')      as trigger_historial_activo,
+  not has_function_privilege('anon', 'public.eta_mi_guia(uuid)', 'EXECUTE')         as anon_sin_eta,
+  not has_function_privilege('anon', 'public.indicadores_gestion(uuid,date,date)', 'EXECUTE') as anon_sin_indicadores,
+  not has_function_privilege('authenticated', 'public.velocidad_calibrada_kmh(uuid)', 'EXECUTE') as velocidad_solo_interna;

@@ -18,6 +18,13 @@ const MAPA: Array<[string, string]> = [
 
   // Migraciones pendientes
   ['Could not find the function', 'Falta ejecutar una migración en Supabase: la función que usa esta pantalla todavía no existe.'],
+  ['Could not find the', 'La base no tiene una columna que la app espera. Aplica las migraciones pendientes y recarga el esquema.'],
+  ['schema cache', 'La caché del esquema de Supabase está desactualizada. Aplica la migración 012 o ejecuta "notify pgrst, \'reload schema\'".'],
+  ['not-null', 'Falta un dato obligatorio: la base no generó el número o la fecha de la guía. Aplica la migración 012.'],
+  ['nextval', 'La secuencia del número de guía está mal configurada. Aplica la migración 012.'],
+  ['invalid input syntax', 'Uno de los datos tiene un formato inválido (UUID o número). Revisa el formulario e inténtalo de nuevo.'],
+  ['there is no unique or exclusion constraint', 'La base no tiene la restricción única que necesita esta acción. Aplica la migración 012.'],
+  ['ON CONFLICT', 'La base no tiene la restricción única que necesita esta acción. Aplica la migración 012.'],
 
   // Reglas de validación de la base (dominios y restricciones)
   ['d_letras', 'Los nombres solo pueden tener letras, tildes, ñ y espacios (máximo 60 caracteres).'],
@@ -31,6 +38,8 @@ const MAPA: Array<[string, string]> = [
 
   // Funciones de negocio
   ['Guía no encontrada o ya vinculada', 'Esa guía no existe o ya está vinculada a otra cuenta.'],
+  // [FE · SISTEMA] v1.1 · RPC eta_mi_guia y solicitar_ubicacion (antes del genérico "Guía no encontrada")
+  ['Guía no encontrada o no vinculada', 'Esta guía no está vinculada a tu cuenta. Agrégala con su código de 12 caracteres.'],
   ['Guía no encontrada', 'No encontramos una guía con ese número y fecha.'],
   ['Código de rastreo no encontrado', 'No encontramos una guía con ese código. Revísalo e inténtalo de nuevo.'],
   ['Solo clientes', 'Esta acción es solo para clientes.'],
@@ -51,6 +60,23 @@ const MAPA: Array<[string, string]> = [
 // Códigos de Supabase Auth. Tienen prioridad sobre el texto porque el mensaje
 // en inglés cambia entre versiones y no siempre explica qué hacer.
 const MAPA_CODIGOS: Record<string, string> = {
+  // PostgREST / PostgreSQL: los más frecuentes al crear guías y guardar el GPS.
+  '23502': 'Falta un dato obligatorio que la base debía generar (número o fecha de la guía). Aplica la migración 012.',
+  '23503': 'No se puede completar la acción porque hay registros relacionados.',
+  '23505': 'Ya existe un registro con ese dato. Si es una guía, vuelve a intentarlo: la base generará otro número.',
+  '23514': 'Uno de los datos no cumple una regla de la base. Revísalo e inténtalo de nuevo.',
+  '22P02': 'Uno de los datos tiene un formato inválido (UUID o número). Revisa el formulario e inténtalo de nuevo.',
+  '42501': 'No tienes permiso para realizar esta acción.',
+  '42P01': 'Falta una tabla en la base. Aplica las migraciones pendientes.',
+  '42P10': 'La base no tiene la restricción única necesaria para guardar la ubicación. Aplica la migración 012.',
+  '42703': 'La base no tiene una columna que la app espera. Aplica las migraciones pendientes.',
+  '42883': 'Falta ejecutar una migración en Supabase: la función que usa esta pantalla todavía no existe.',
+  '55000': 'La secuencia del número de guía está mal configurada. Aplica la migración 012.',
+  PGRST116: 'No se encontró el registro esperado. Recarga la página e inténtalo de nuevo.',
+  PGRST202: 'Falta ejecutar una migración en Supabase: la función que usa esta pantalla todavía no existe.',
+  PGRST204: 'La base no tiene una columna que la app espera. Aplica las migraciones pendientes y recarga el esquema.',
+  PGRST301: 'Tu sesión expiró. Vuelve a iniciar sesión.',
+
   over_email_send_rate_limit:
     'Se alcanzó el límite de correos de Supabase: con el servidor integrado solo se envían 2 por hora. Configura un SMTP propio en el panel de Supabase (Authentication > Emails > SMTP Settings) o espera una hora.',
   email_address_not_authorized:

@@ -5,8 +5,6 @@ import { CLAVE_MAX, CLAVE_MIN, revisarClave } from '@/lib/clave';
 
 const LETRAS = 'A-Za-zÁÉÍÓÚÜÑáéíóúüñ';
 export const RE_NOMBRE = new RegExp(`^[${LETRAS}]+(?: [${LETRAS}]+)*$`);
-// Bloquea la misma vocal dos veces seguida (aa, ee, ii, oo, uu, con o sin tilde)
-export const RE_VOCAL_REPETIDA = /([aeiouáéíóúü])\1/i;
 export const RE_GUIA = /^AE-\d{6}$/;
 // Código aleatorio de rastreo (migración 006): 12 caracteres hexadecimales en mayúsculas
 export const RE_CODIGO_RASTREO = /^[A-F0-9]{12}$/;
@@ -16,13 +14,14 @@ export const hoyISO = (): string => new Date().toLocaleDateString('en-CA', { tim
 
 // ---------- Filtros al escribir (devuelven el valor que se muestra) ----------
 
-// Solo letras, tildes, ñ y espacios entre palabras; sin vocales repetidas; máximo 60
+// Solo letras, tildes, ñ y espacios entre palabras; máximo 60.
+// No se bloquean vocales repetidas: nombres reales como Isaac, Aaron o Cooper son válidos.
 export function filtrarNombre(anterior: string, nuevo: string): string {
   const limpio = nuevo
     .replace(new RegExp(`[^${LETRAS} ]`, 'g'), '')
     .replace(/^ +/, '')
     .replace(/ {2,}/g, ' ');
-  if (limpio.length > 60 || RE_VOCAL_REPETIDA.test(limpio)) return anterior;
+  if (limpio.length > 60) return anterior;
   return limpio;
 }
 
@@ -58,8 +57,6 @@ export function campoNombre(etiqueta: string) {
     .superRefine((valor, ctx) => {
       if (!RE_NOMBRE.test(valor)) {
         ctx.addIssue({ code: 'custom', message: `${etiqueta} solo puede tener letras, tildes, ñ y espacios.` });
-      } else if (RE_VOCAL_REPETIDA.test(valor)) {
-        ctx.addIssue({ code: 'custom', message: `${etiqueta} no puede tener vocales repetidas seguidas (por ejemplo "aa").` });
       }
     });
 }

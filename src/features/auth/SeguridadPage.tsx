@@ -12,7 +12,7 @@ import { traducirError } from '@/lib/errores';
 import { RUTA_INICIAL } from '@/theme/tokens';
 
 export default function SeguridadPage() {
-  const { perfil } = useAuth();
+  const { perfil, cerrarSesion } = useAuth();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const requerido = params.get('requerido') === '1';
@@ -92,6 +92,19 @@ export default function SeguridadPage() {
     [mfa],
   );
 
+  // Si la sesión está bloqueada por MFA y la persona no tiene el autenticador,
+  // la única salida segura es cerrar sesión. "Ahora no" provocaba un bucle:
+  // RutaProtegida volvía a mandar a /seguridad?requerido=1.
+  const salir = useCallback(async () => {
+    setOcupado(true);
+    try {
+      await cerrarSesion();
+      navigate('/login', { replace: true });
+    } finally {
+      setOcupado(false);
+    }
+  }, [cerrarSesion, navigate]);
+
   // Al verificar correctamente desde una redirección, se vuelve al destino natural del rol
   useEffect(() => {
     if (requerido && mfa.nivel === 'aal2' && !inscripcion) {
@@ -142,10 +155,22 @@ export default function SeguridadPage() {
                 <Boton onClick={() => void verificarSesion()} disabled={ocupado || codigo.length !== 6}>
                   {ocupado ? 'Verificando…' : 'Verificar y continuar'}
                 </Boton>
-                <Boton variante="secundaria" onClick={() => navigate(destino)} disabled={ocupado}>
-                  Ahora no
-                </Boton>
+                {requerido ? (
+                  <Boton variante="secundaria" onClick={() => void salir()} disabled={ocupado}>
+                    Cerrar sesión
+                  </Boton>
+                ) : (
+                  <Boton variante="secundaria" onClick={() => navigate(destino)} disabled={ocupado}>
+                    Ahora no
+                  </Boton>
+                )}
               </div>
+              {requerido ? (
+                <p className="text-xs text-ink-2">
+                  Si no tienes acceso al autenticador, cierra sesión y pide al administrador que restablezca tu
+                  verificación en dos pasos.
+                </p>
+              ) : null}
             </div>
           ) : null}
 

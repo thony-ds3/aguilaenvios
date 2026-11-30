@@ -4,7 +4,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import { useQueryClient, type QueryKey } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
 
-type TablaEnVivo = 'guias' | 'viajes' | 'ubicaciones';
+type TablaEnVivo = 'guias' | 'viajes' | 'ubicaciones' | 'solicitudes_ubicacion';
 
 export function useRealtimeInvalidar(
   canal: string | null,

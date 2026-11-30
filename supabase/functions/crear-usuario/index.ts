@@ -8,6 +8,10 @@
 //
 // Endurecimiento (auditoría 10, 11, 14, 15):
 //   - CORS con lista blanca (AE_ALLOWED_ORIGINS).
+//   - [BE · SERVIDOR (Edge Function)] v1.1: la lista blanca se aplica en el servidor (403 antes
+//     de procesar nada) y las respuestas reflejan el origen que pregunta, para que el navegador
+//     pueda MOSTRAR el motivo. Antes, un origen no listado recibía un permiso CORS para otro
+//     origen, el navegador bloqueaba la respuesta y la app solo decía «No se pudo conectar».
 //   - Límite de altas por cuenta y por hora (tabla limites_acciones, migración 005).
 //   - Bitácora en `auditoria` (migración 005).
 //   - Contraseña temporal: el usuario debe cambiarla al ingresar (debe_cambiar_clave).
@@ -20,7 +24,6 @@ const MAX_CUERPO_BYTES = 12_000;
 const LIMITE_ALTAS_POR_HORA = 10;
 
 const RE_NOMBRE = /^[A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+(?: [A-Za-zÁÉÍÓÚÜÑáéíóúüñ]+)*$/;
-const RE_VOCAL_REPETIDA = /([aeiouáéíóúü])\1/i;
 const RE_TELEFONO = /^\d{7,15}$/;
 const RE_CORREO = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const ROLES_DE_ADMIN = ['recepcion', 'logistica', 'chofer', 'cliente'];
@@ -63,9 +66,19 @@ function origenesPermitidos(): string[] {
   return [...new Set([...configurados, ...conocidos])];
 }
 
+// En desarrollo Vite puede elegir 5173, 5174, 5175… Se acepta cualquier puerto
+// local; en producción solo la lista blanca configurada.
+function esOrigenPermitido(origen: string | null): boolean {
+  if (!origen) return true; // curl o llamadas sin navegador: se valida el JWT igual
+  if (origenesPermitidos().includes(origen)) return true;
+  return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origen);
+}
+
+// [BE · SERVIDOR (Edge Function)] v1.1: se refleja el origen que pregunta. No abre la función:
+// un origen fuera de la lista blanca recibe 403 en el POST antes de leer el cuerpo o la sesión,
+// y la sesión viaja en la cabecera Authorization (no en cookies), que otra página no puede leer.
 function cabecerasCors(origen: string | null): Record<string, string> {
-  const permitidos = origenesPermitidos();
-  const permitido = origen && permitidos.includes(origen) ? origen : permitidos[0] ?? 'null';
+  const permitido = origen ?? origenesPermitidos()[0] ?? 'null';
   return {
     'Access-Control-Allow-Origin': permitido,
     'Access-Control-Allow-Headers': CABECERAS,
@@ -112,8 +125,22 @@ function texto(valor: unknown): string {
 function validarNombre(valor: string, etiqueta: string): string | null {
   if (valor.length < 2 || valor.length > 60) return `${etiqueta} debe tener entre 2 y 60 letras.`;
   if (!RE_NOMBRE.test(valor)) return `${etiqueta} solo puede tener letras, tildes, ñ y espacios.`;
-  if (RE_VOCAL_REPETIDA.test(valor)) return `${etiqueta} no puede tener vocales repetidas seguidas.`;
+  // No se bloquean vocales repetidas: Isaac, Aaron, Roosevelt y Cooper son nombres válidos.
   return null;
+}
+
+// Evita el error más común de despliegue: guardar la clave pública (sb_publishable_
+// o el JWT de anon) como si fuera la secreta. Con ella el Admin API falla con 401.
+function esClavePublica(valor: string): boolean {
+  if (valor.startsWith('sb_publishable_')) return true;
+  try {
+    const parte = valor.split('.')[1];
+    if (!parte) return false;
+    const payload = JSON.parse(atob(parte.replace(/-/g, '+').replace(/_/g, '/'))) as { role?: unknown };
+    return payload.role === 'anon';
+  } catch {
+    return false;
+  }
 }
 
 // Misma política que el navegador: mínimo 10, letras y números, sin patrones obvios.
@@ -155,14 +182,23 @@ function factoresDe(respuesta: unknown): Array<{ status?: string }> {
 
 Deno.serve(async (req: Request): Promise<Response> => {
   const origen = req.headers.get('Origin');
-  const permitidos = origenesPermitidos();
 
-  // 0) CORS: solo orígenes de la lista blanca. Sin cabecera Origin (curl) se permite,
-  //    porque igualmente hay que presentar un JWT válido de admin/superadmin.
-  if (origen && !permitidos.includes(origen)) {
-    return responder(403, { error: 'Origen no autorizado. Configura AE_ALLOWED_ORIGINS.' }, origen);
-  }
+  // 0) CORS. La consulta previa (OPTIONS) siempre se contesta, para que el navegador llegue al
+  //    POST y pueda leer el motivo si se rechaza. [BE · SERVIDOR (Edge Function)] v1.1
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cabecerasCors(origen) });
+
+  //    Solo orígenes de la lista blanca (y cualquier puerto local en desarrollo). Sin cabecera
+  //    Origin (curl) se permite, porque igualmente hay que presentar un JWT válido de
+  //    admin/superadmin.
+  if (origen && !esOrigenPermitido(origen)) {
+    return responder(
+      403,
+      {
+        error: `Origen no autorizado (${origen}). Agrégalo a AE_ALLOWED_ORIGINS con: .\\scripts\\desplegar-funcion.ps1 -Origenes "${origen},https://aguilaenvios.onrender.com"`,
+      },
+      origen,
+    );
+  }
   if (req.method !== 'POST') return responder(405, { error: 'Método no permitido.' }, origen);
 
   const largo = Number(req.headers.get('content-length') ?? 0);
@@ -171,7 +207,24 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const url = Deno.env.get('SUPABASE_URL');
   const secreta = claveSecreta();
   if (!url || !secreta) {
-    return responder(500, { error: 'La función no tiene configurada la clave del servidor.' }, origen);
+    return responder(
+      500,
+      {
+        error:
+          'La función no tiene configurada la clave secreta del servidor. Ejecuta: supabase secrets set AE_SECRET_KEY=sb_secret_... --project-ref <ref>',
+      },
+      origen,
+    );
+  }
+  if (esClavePublica(secreta)) {
+    return responder(
+      500,
+      {
+        error:
+          'La función tiene configurada una clave pública (publishable/anon) en lugar de la secreta. Configura AE_SECRET_KEY con una clave sb_secret_...',
+      },
+      origen,
+    );
   }
   const admin = createClient(url, secreta, { auth: { autoRefreshToken: false, persistSession: false } });
 
@@ -190,7 +243,10 @@ Deno.serve(async (req: Request): Promise<Response> => {
     .select('rol, recinto_id, activo')
     .eq('id', actorId)
     .maybeSingle();
-  if (errorPerfil) return responder(500, { error: 'No se pudo verificar tu perfil.' }, origen);
+  if (errorPerfil) {
+    console.error('perfil del llamador', errorPerfil.code, errorPerfil.message, errorPerfil.details, errorPerfil.hint);
+    return responder(500, { error: 'No se pudo verificar tu perfil.' }, origen);
+  }
   if (!llamador || !llamador.activo || !['admin', 'superadmin'].includes(llamador.rol)) {
     return responder(403, { error: 'Solo un admin o superadmin activo puede crear usuarios.' }, origen);
   }
@@ -289,10 +345,11 @@ Deno.serve(async (req: Request): Promise<Response> => {
   });
   if (errorCrear || !creado.user) {
     const mensaje = errorCrear?.message ?? '';
+    console.error('crear usuario', errorCrear?.code, errorCrear?.status, mensaje);
     if (/already|registered|exists/i.test(mensaje)) {
       return responder(409, { error: 'Ya existe una cuenta con este correo.' }, origen);
     }
-    return responder(400, { error: 'No se pudo crear la cuenta. Revisa el correo y la contraseña.' }, origen);
+    return responder(400, { error: `No se pudo crear la cuenta: ${mensaje || 'revisa el correo y la contraseña.'}` }, origen);
   }
 
   // 7) Asignar nombre, teléfono, rol y recinto con UPSERT.
@@ -316,8 +373,23 @@ Deno.serve(async (req: Request): Promise<Response> => {
     .select('id')
     .maybeSingle();
   if (errorPerfilNuevo || !perfil) {
+    console.error(
+      'perfil nuevo',
+      errorPerfilNuevo?.code,
+      errorPerfilNuevo?.message,
+      errorPerfilNuevo?.details,
+      errorPerfilNuevo?.hint,
+    );
     await admin.auth.admin.deleteUser(creado.user.id);
-    return responder(400, { error: 'No se pudo asignar el rol o el recinto. No se creó la cuenta.' }, origen);
+    return responder(
+      400,
+      {
+        error: `No se pudo asignar el rol o el recinto. No se creó la cuenta.${
+          errorPerfilNuevo?.message ? ` Detalle: ${errorPerfilNuevo.message}` : ''
+        }`,
+      },
+      origen,
+    );
   }
 
   await registrarLimite();

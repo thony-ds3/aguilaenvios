@@ -1,33 +1,38 @@
 // [FE] Mapa de rutas. Cada ruta está protegida por rol (la seguridad real la aplica RLS en Supabase).
 // El superadmin entra a todas las vistas; en las de escritorio trabaja con el recinto elegido en el menú.
-import type { ReactNode } from 'react';
+// [FE · SISTEMA] v1.1: cada pantalla se carga bajo demanda (React.lazy). El cliente y el chófer
+// ya no descargan el código de recepción, logística ni administración (recomendación del
+// documento: el JavaScript superaba los 500 kB en un solo archivo). Solo el login va en el inicial.
+import { lazy, Suspense, type ReactNode } from 'react';
 import { Navigate, Route, Routes } from 'react-router-dom';
-import { RedirigirPorRol, RutaProtegida } from '@/routes/RutaProtegida';
+import { PantallaCarga, RedirigirPorRol, RutaProtegida } from '@/routes/RutaProtegida';
 import { supabaseConfigurado } from '@/lib/supabase';
 import type { Rol } from '@/lib/tipos';
 import LoginPage from '@/features/auth/LoginPage';
-import CrearCuentaPage from '@/features/auth/CrearCuentaPage';
-import RecuperarPage from '@/features/auth/RecuperarPage';
-import RestablecerPage from '@/features/auth/RestablecerPage';
-import SeguridadPage from '@/features/auth/SeguridadPage';
-import CambiarClavePage from '@/features/auth/CambiarClavePage';
-import RastreoPage from '@/features/cliente/RastreoPage';
-import MisEnviosPage from '@/features/cliente/MisEnviosPage';
-import HistorialPage from '@/features/cliente/HistorialPage';
-import PerfilPage from '@/features/cliente/PerfilPage';
-import NuevaGuiaPage from '@/features/recepcion/NuevaGuiaPage';
-import CobroPage from '@/features/recepcion/CobroPage';
-import GuiasDelDiaPage from '@/features/recepcion/GuiasDelDiaPage';
-import ViajesPage from '@/features/logistica/ViajesPage';
-import ViajeDetallePage from '@/features/logistica/ViajeDetallePage';
-import RecibidasPage from '@/features/logistica/RecibidasPage';
-import ChoferesPage from '@/features/logistica/ChoferesPage';
-import RutaPage from '@/features/chofer/RutaPage';
-import UsuariosRecintoPage from '@/features/admin/UsuariosRecintoPage';
-import EnviosRecintoPage from '@/features/admin/EnviosRecintoPage';
-import RecintosPage from '@/features/superadmin/RecintosPage';
-import UsuariosSistemaPage from '@/features/superadmin/UsuariosSistemaPage';
-import AuditoriaPage from '@/features/superadmin/AuditoriaPage';
+const CrearCuentaPage = lazy(() => import('@/features/auth/CrearCuentaPage'));
+const RecuperarPage = lazy(() => import('@/features/auth/RecuperarPage'));
+const RestablecerPage = lazy(() => import('@/features/auth/RestablecerPage'));
+const SeguridadPage = lazy(() => import('@/features/auth/SeguridadPage'));
+const CambiarClavePage = lazy(() => import('@/features/auth/CambiarClavePage'));
+const RastreoPage = lazy(() => import('@/features/cliente/RastreoPage'));
+const MisEnviosPage = lazy(() => import('@/features/cliente/MisEnviosPage'));
+const HistorialPage = lazy(() => import('@/features/cliente/HistorialPage'));
+const PerfilPage = lazy(() => import('@/features/cliente/PerfilPage'));
+const NuevaGuiaPage = lazy(() => import('@/features/recepcion/NuevaGuiaPage'));
+const CobroPage = lazy(() => import('@/features/recepcion/CobroPage'));
+const GuiasDelDiaPage = lazy(() => import('@/features/recepcion/GuiasDelDiaPage'));
+const ViajesPage = lazy(() => import('@/features/logistica/ViajesPage'));
+const ViajeDetallePage = lazy(() => import('@/features/logistica/ViajeDetallePage'));
+const RecibidasPage = lazy(() => import('@/features/logistica/RecibidasPage'));
+const ChoferesPage = lazy(() => import('@/features/logistica/ChoferesPage'));
+const RutaPage = lazy(() => import('@/features/chofer/RutaPage'));
+const UsuariosRecintoPage = lazy(() => import('@/features/admin/UsuariosRecintoPage'));
+const EnviosRecintoPage = lazy(() => import('@/features/admin/EnviosRecintoPage'));
+const RecintosPage = lazy(() => import('@/features/superadmin/RecintosPage'));
+const UsuariosSistemaPage = lazy(() => import('@/features/superadmin/UsuariosSistemaPage'));
+const AuditoriaPage = lazy(() => import('@/features/superadmin/AuditoriaPage'));
+// [FE · SISTEMA] v1.1: indicadores de gestión (RPC indicadores_gestion, migración 013)
+const IndicadoresPage = lazy(() => import('@/features/admin/IndicadoresPage'));
 
 function protegida(
   roles: Rol[],
@@ -42,6 +47,21 @@ function protegida(
 }
 
 const ROLES_PERSONAL: Rol[] = ['recepcion', 'logistica', 'chofer', 'admin'];
+
+// [FE · SISTEMA] v1.1: con `npm run dev:ensayo` se muestra siempre este distintivo, para que
+// nadie confunda la base de ensayo con la del proyecto en uso.
+const ES_ENSAYO = import.meta.env.MODE === 'ensayo';
+
+function DistintivoEnsayo() {
+  return (
+    <div
+      role="status"
+      className="pointer-events-none fixed right-2 top-2 z-[9999] rounded-full bg-ink px-3 py-1 text-xs font-extrabold tracking-wide text-white shadow"
+    >
+      ENSAYO
+    </div>
+  );
+}
 
 function ConfiguracionFaltante() {
   return (
@@ -62,6 +82,9 @@ export default function App() {
   if (!supabaseConfigurado) return <ConfiguracionFaltante />;
 
   return (
+    <>
+    {ES_ENSAYO ? <DistintivoEnsayo /> : null}
+    <Suspense fallback={<PantallaCarga mensaje="Cargando la pantalla…" />}>
     <Routes>
       <Route path="/" element={<RedirigirPorRol />} />
 
@@ -113,7 +136,12 @@ export default function App() {
       <Route path="/superadmin/usuarios" element={protegida(['superadmin'], <UsuariosSistemaPage />)} />
       <Route path="/superadmin/auditoria" element={protegida(['superadmin'], <AuditoriaPage />)} />
 
+      {/* [FE · SISTEMA] v1.1 · Gestión: admin y logística de su recinto (y superadmin). La RPC vuelve a validar. */}
+      <Route path="/gestion/indicadores" element={protegida(['admin', 'logistica'], <IndicadoresPage />)} />
+
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
+    </Suspense>
+    </>
   );
 }

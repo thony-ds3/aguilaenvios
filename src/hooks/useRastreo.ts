@@ -2,6 +2,7 @@
 import { useEffect, useRef } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { supabase } from '@/lib/supabase';
+import { traducirError } from '@/lib/errores';
 import type { Ubicacion } from '@/lib/tipos';
 
 // Última posición del chófer. Se actualiza por Realtime cada vez que el chófer escribe en `ubicaciones`.
@@ -13,12 +14,16 @@ export function useUbicacionEnVivo(choferId: string | null) {
     queryKey: ['ubicacion', choferId],
     enabled: Boolean(choferId),
     queryFn: async () => {
+      // order + limit: si la migración 012 aún no creó el índice único, puede
+      // haber filas repetidas y `maybeSingle` fallaría con PGRST116.
       const { data, error } = await supabase
         .from('ubicaciones')
         .select('*')
         .eq('chofer_id', choferId as string)
+        .order('actualizado', { ascending: false })
+        .limit(1)
         .maybeSingle();
-      if (error) throw new Error('No se pudo obtener la ubicación del chófer.');
+      if (error) throw new Error(traducirError(error));
       return (data as Ubicacion | null) ?? null;
     },
   });

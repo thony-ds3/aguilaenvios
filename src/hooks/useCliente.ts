@@ -5,7 +5,7 @@ import { supabase } from '@/lib/supabase';
 import { useAuth } from '@/hooks/useAuth';
 import { traducirError } from '@/lib/errores';
 import { RE_CODIGO_RASTREO } from '@/lib/validacion';
-import type { Guia, HistorialItem, RastreoRespuesta, ResumenCliente } from '@/lib/tipos';
+import type { EtaGuia, Guia, HistorialItem, RastreoRespuesta, ResumenCliente } from '@/lib/tipos';
 
 // Lista "Mis envíos" (se refresca sola cuando cambia alguna guía del cliente)
 export function useMisGuias() {
@@ -144,6 +144,25 @@ export function useActualizarPerfil() {
         .eq('id', user.id);
       if (error) throw new Error(traducirError(error));
       await refrescarPerfil();
+    },
+  });
+}
+
+// [FE · SISTEMA] v1.1 · Hora estimada de llegada (RPC eta_mi_guia, migración 013).
+// Se recalcula como máximo cada 30 s mientras el GPS del chófer avanza, y cada 60 s aunque
+// no lleguen posiciones. Solo para el dueño de la guía: la base rechaza guías ajenas y nunca
+// devuelve datos de las paradas de otros clientes (solo totales).
+export function useEtaGuia(guiaId: string | null, gpsActualizado: string | null) {
+  const tramo = gpsActualizado ? Math.floor(new Date(gpsActualizado).getTime() / 30000) : 0;
+  return useQuery({
+    queryKey: ['cliente', 'eta', guiaId, tramo],
+    enabled: Boolean(guiaId),
+    refetchInterval: 60000,
+    placeholderData: (anterior) => anterior,
+    queryFn: async () => {
+      const { data, error } = await supabase.rpc('eta_mi_guia', { p_guia: guiaId as string });
+      if (error) throw new Error(traducirError(error));
+      return data as EtaGuia;
     },
   });
 }

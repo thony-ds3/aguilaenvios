@@ -28,6 +28,10 @@ Marca lo que ya esté hecho. Ninguna de estas tareas se puede completar solo con
       - `supabase/migrations/008_reparar_perfiles.sql`
       - `supabase/migrations/009_blindar_privilegios.sql`
       - Después, ejecutar `supabase/diagnostico_rls.sql` (solo lectura) y revisar el resultado.
+- [ ] **[BE · BASE DE DATOS] Aplicar migraciones 010–013** (o `supabase/APLICAR_TODO.sql`, que incluye 002–013)
+      y volver a ejecutar `diagnostico_rls.sql`: las secciones 12 y 16 deben salir en `true`.
+- [ ] **[BE · BASE DE DATOS] Purga del historial de posiciones** activa (pg_cron) o ejecutada a mano
+      cada mes: `select public.purgar_historial_ubicaciones(30);`.
 - [ ] **Desplegar la Edge Function** `crear-usuario` (ver `scripts/desplegar-funcion.ps1`).
       Sin ella, el alta de usuarios desde `/superadmin/usuarios` sigue fallando.
 - [ ] **Secretos de la función:**
@@ -65,6 +69,11 @@ Marca lo que ya esté hecho. Ninguna de estas tareas se puede completar solo con
 | 18 · Dependencias | Revisión semanal automatizada; `npm audit --omit=dev` limpio. |
 | 19 · Cabeceras | CSP, HSTS, `nosniff`, `frame-ancestors`, `Referrer-Policy` y `Permissions-Policy`. |
 | 20 · Entorno | Mosaicos configurables; simulador GPS solo en desarrollo. |
+| 21 · Historial de posiciones (v1.1, BD) | `ubicaciones_historial` con RLS: solo admin/logística del recinto del viaje y superadmin la leen; nadie escribe desde la app (solo un trigger SECURITY DEFINER); se guarda solo con el viaje en ruta, 1 punto cada 15 s, hora del servidor; retención de 30 días; fuera de Realtime. |
+| 22 · Hora estimada (v1.1, BD) | `eta_mi_guia` exige rol cliente y que la guía sea suya; devuelve solo totales (paradas antes, km, minutos) y su propio punto de entrega, nunca datos de otras paradas. |
+| 23 · Indicadores (v1.1, BD) | `indicadores_gestion` valida rol (admin, logística, superadmin) y recinto propio; rango máximo de un año. `velocidad_calibrada_kmh` no es ejecutable desde la API. |
+| 25 · CORS de crear-usuario (v1.1, Edge Function) | La lista blanca de orígenes se aplica en el servidor: un origen no autorizado recibe 403 antes de leer la sesión o el cuerpo. Las respuestas reflejan el origen para que la app muestre el motivo (antes el navegador bloqueaba la respuesta y solo se veía «No se pudo conectar»). La sesión viaja en `Authorization`, no en cookies. |
+| 24 · Rastreo por código (v1.1, app) | Si se rastrea con el código y la guía no está vinculada, la app ofrece vincularla con `vincular_guia_codigo`; la ubicación del chófer sigue siendo solo para el dueño (`puede_ver_ubicacion`). El mapa del cliente usa el proveedor de mosaicos configurable. |
 
 ## Límites conocidos
 
@@ -83,6 +92,8 @@ Marca lo que ya esté hecho. Ninguna de estas tareas se puede completar solo con
 - Los metadatos `debe_cambiar_clave` son un control de UX; un usuario con la contraseña
   temporal podría llamar a la API directamente. Para una frontera real se necesitaría una
   columna en `perfiles` y una política/trigger que la respete.
+- La hora estimada (v1.1) usa distancia en línea recta × 1,3, la velocidad calibrada del chófer
+  (o 20 km/h sin datos) y 5 min por entrega: no considera tráfico. La pantalla lo indica.
 - `npm audit` reporta 4 avisos moderados en dependencias **solo de desarrollo**
   (`glob`/`minimatch` dentro de `workbox-build`, usado por `vite-plugin-pwa`). No llegan al
   bundle ni al servidor. El arreglo automático exige bajar `vite-plugin-pwa` a la 1.x, lo que

@@ -94,7 +94,7 @@ export function AltaUsuarioForm({
           name="nombres"
           filtro={filtrarNombre}
           etiqueta="Nombres"
-          ayuda="Solo letras, tildes y ñ. Sin vocales repetidas seguidas."
+          ayuda="Solo letras, tildes y ñ."
         />
         <CampoControlado
           control={control}

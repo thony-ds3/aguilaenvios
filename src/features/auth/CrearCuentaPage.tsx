@@ -127,7 +127,7 @@ export default function CrearCuentaPage() {
           etiqueta="Nombres"
           autoComplete="given-name"
           placeholder="Ana María"
-          ayuda="Solo letras, tildes y ñ. Sin vocales repetidas seguidas."
+          ayuda="Solo letras, tildes y ñ."
         />
         <CampoControlado
           control={control}
