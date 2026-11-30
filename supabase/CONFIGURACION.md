@@ -1,4 +1,4 @@
-# [BE] Águila Envíos · Configuración de Supabase
+﻿# [BE] Águila Envíos · Configuración de Supabase
 
 Pasos que se hacen una sola vez en el panel de Supabase y con la CLI. Nada de esto se puede hacer desde el frontend.
 
@@ -74,7 +74,7 @@ Indica la causa y el comando para corregirla:
 |---|---|
 | No está desplegada en ese proyecto | `.\scripts\desplegar-funcion.ps1 -Proyecto <ref>` |
 | «Verify JWT» activado | Redesplegar con el script (usa `--no-verify-jwt`) o desactivarlo en Edge Functions > crear-usuario > Details |
-| Origen no autorizado | `.\scripts\desplegar-funcion.ps1 -Proyecto <ref> -Origenes "<origen>,https://aguilaenvios.onrender.com,http://localhost:5173"` |
+| Origen no autorizado | `.\scripts\desplegar-funcion.ps1 -Proyecto <ref> -Origenes "<origen>,https://aguila-envios-v1.onrender.com,http://localhost:5173"` |
 | Falta la clave secreta | `supabase secrets set AE_SECRET_KEY=sb_secret_... --project-ref <ref>` |
 | No arranca (5xx) | Edge Functions > crear-usuario > Logs |
 
@@ -89,14 +89,14 @@ La configuración del panel es la última barrera: debe coincidir con la del có
 ### Direcciones permitidas
 Authentication > URL Configuration. Para producción en Render:
 
-- **Site URL**: `https://aguilaenvios.onrender.com`
+- **Site URL**: `https://aguila-envios-v1.onrender.com`
 - **Redirect URLs**:
-  - `https://aguilaenvios.onrender.com/**`
+  - `https://aguila-envios-v1.onrender.com/**`
   - `http://localhost:5173/**` (solo desarrollo)
 
-La app envía `emailRedirectTo` a `https://aguilaenvios.onrender.com/login?confirmado=1`, pero Supabase solo respeta esa dirección si el dominio está en **Redirect URLs**. Si falta, usa el **Site URL** y el enlace termina en otra pantalla o en `localhost`.
+La app envía `emailRedirectTo` a `https://aguila-envios-v1.onrender.com/login?confirmado=1` y `redirectTo` a `https://aguila-envios-v1.onrender.com/restablecer-contrasena`, pero Supabase solo respeta esas direcciones si el dominio está en **Redirect URLs**. Si falta, usa el **Site URL** y el enlace termina en otra pantalla o en `localhost`.
 
-El dominio se toma de `VITE_APP_URL` (en Render: `https://aguilaenvios.onrender.com`). Si la variable no existe, se usa el dominio desde el que se abrió la app.
+En producción la app usa `https://aguila-envios-v1.onrender.com` para los enlaces de Auth; en desarrollo se usa `VITE_APP_URL` o el dominio actual.
 
 Sin esta configuración, los enlaces de confirmación y de recuperación de contraseña vuelven a una dirección equivocada.
 
@@ -136,7 +136,7 @@ Correo de confirmación de cuenta (Authentication > Emails > **Confirm signup**)
 <p><a href="{{ .ConfirmationURL }}">Confirmar mi correo</a></p>
 ```
 
-El enlace del correo de confirmación vuelve a `https://aguilaenvios.onrender.com/login?confirmado=1`. La app detecta `confirmado=1` y muestra “¡Correo confirmado!”.
+El enlace del correo de confirmación vuelve a `https://aguila-envios-v1.onrender.com/login?confirmado=1`. La app detecta `confirmado=1` y muestra “¡Correo confirmado!”.
 
 ### SMTP propio (necesario para el registro público)
 
@@ -176,7 +176,7 @@ O manualmente:
 npm install -g supabase            # o: npx supabase <comando>
 supabase login
 cd aguila_envios
-supabase secrets set AE_ALLOWED_ORIGINS="https://aguilaenvios.onrender.com,http://localhost:5173" --project-ref ifbexbcoujmdfgvryzfm
+supabase secrets set AE_ALLOWED_ORIGINS="https://aguila-envios-v1.onrender.com,http://localhost:5173" --project-ref ifbexbcoujmdfgvryzfm
 supabase functions deploy crear-usuario --project-ref ifbexbcoujmdfgvryzfm --no-verify-jwt
 ```
 
@@ -184,7 +184,7 @@ supabase functions deploy crear-usuario --project-ref ifbexbcoujmdfgvryzfm --no-
 
 La función crea la cuenta con `full_name`, `apellidos` y `telefono` en los metadatos y luego hace **upsert** del perfil con rol, recinto y `activo = true`. El upsert verifica que la fila se escribió: si el perfil no se pudo crear, borra la cuenta de Auth para no dejar usuarios huérfanos.
 
-`AE_ALLOWED_ORIGINS` es recomendable en producción: la función también acepta siempre `https://aguilaenvios.onrender.com` y localhost, pero si usas otro dominio debes agregarlo. La función limita a 10 altas por hora por cuenta y registra cada alta en `auditoria` cuando la migración 005 está aplicada.
+`AE_ALLOWED_ORIGINS` es recomendable en producción: la función también acepta siempre `https://aguila-envios-v1.onrender.com` y localhost, pero si usas otro dominio debes agregarlo. La función limita a 10 altas por hora por cuenta y registra cada alta en `auditoria` cuando la migración 005 está aplicada.
 
 La plataforma entrega la clave secreta a la función de forma automática. Si al crear un usuario aparece "La función no tiene configurada la clave del servidor", guárdala como secreto propio (Settings > API Keys > Secret key):
 
@@ -213,7 +213,7 @@ En Vercel, Netlify o Cloudflare Pages:
 | --- | --- |
 | `VITE_SUPABASE_URL` | `https://ifbexbcoujmdfgvryzfm.supabase.co` |
 | `VITE_SUPABASE_PUBLISHABLE_KEY` | la clave `sb_publishable_...` |
-| `VITE_APP_URL` | `https://aguilaenvios.onrender.com` (sin barra final) |
+| `VITE_APP_URL` | `http://localhost:5173` para desarrollo |
 | `VITE_MODO_PRUEBA` | `false` en producción (solo se activa en `npm run dev`) |
 | `VITE_TILES_URL` | opcional: proveedor de mosaicos propio (MapTiler, Stadia…) |
 | `VITE_TILES_ATTRIBUTION` | atribución que exige ese proveedor |

@@ -37,7 +37,7 @@ function leerEnv(archivo) {
 const ensayo = args.includes('--ensayo');
 const env = ensayo ? leerEnv('.env.ensayo.local') : (leerEnv('.env.local') ?? leerEnv('.env'));
 const urlBase = (valor('--url') ?? env?.vars.VITE_SUPABASE_URL ?? '').replace(/\/+$/, '');
-const origen = valor('--origen') ?? env?.vars.VITE_APP_URL ?? 'https://aguilaenvios.onrender.com';
+const origen = valor('--origen') ?? env?.vars.VITE_APP_URL ?? 'https://aguila-envios-v1.onrender.com';
 
 const ok = (t) => console.log(`  ✔ ${t}`);
 const mal = (t) => console.log(`  ✘ ${t}`);
@@ -56,7 +56,7 @@ try {
   ref = '';
 }
 const endpoint = `${urlBase}/functions/v1/crear-usuario`;
-const origenesSugeridos = [...new Set([origen, 'https://aguilaenvios.onrender.com', 'http://localhost:5173'])].join(',');
+const origenesSugeridos = [...new Set([origen, 'https://aguila-envios-v1.onrender.com', 'http://localhost:5173'])].join(',');
 const desplegar = `.\\scripts\\desplegar-funcion.ps1 -Proyecto ${ref} -Origenes "${origenesSugeridos}"`;
 
 console.log('Diagnóstico de la función crear-usuario');

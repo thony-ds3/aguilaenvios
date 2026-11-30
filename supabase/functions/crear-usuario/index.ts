@@ -61,7 +61,7 @@ function origenesPermitidos(): string[] {
   const conocidos = [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
-    'https://aguilaenvios.onrender.com',
+    'https://aguila-envios-v1.onrender.com',
   ];
   return [...new Set([...configurados, ...conocidos])];
 }
@@ -194,7 +194,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return responder(
       403,
       {
-        error: `Origen no autorizado (${origen}). Agrégalo a AE_ALLOWED_ORIGINS con: .\\scripts\\desplegar-funcion.ps1 -Origenes "${origen},https://aguilaenvios.onrender.com"`,
+        error: `Origen no autorizado (${origen}). Agrégalo a AE_ALLOWED_ORIGINS con: .\\scripts\\desplegar-funcion.ps1 -Origenes "${origen},https://aguila-envios-v1.onrender.com"`,
       },
       origen,
     );

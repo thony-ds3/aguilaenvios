@@ -18,14 +18,13 @@ function esClaveSecreta(valor: string): boolean {
 export const supabaseConfigurado =
   Boolean(url) && Boolean(clave) && !url.includes('TU-PROYECTO') && !esClaveSecreta(clave);
 
-// Dirección pública de la app para los enlaces que Supabase manda por correo
-// (confirmación de cuenta y recuperación de contraseña).
-// Se toma de VITE_APP_URL y, si no está definida, del dominio actual.
-// Así el enlace no depende de desde qué dominio se abrió la página.
+// Dirección pública usada para los enlaces de Auth. En producción se fija al
+// dominio de Render; en desarrollo se toma de VITE_APP_URL o del dominio actual.
 const appUrl: string = (import.meta.env.VITE_APP_URL ?? '').trim().replace(/\/+$/, '');
+const appUrlProduccion = 'https://aguila-envios-v1.onrender.com';
 
 export function urlApp(): string {
-  return appUrl || window.location.origin;
+  return import.meta.env.PROD ? appUrlProduccion : appUrl || window.location.origin;
 }
 
 export const supabase = createClient(

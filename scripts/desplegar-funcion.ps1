@@ -5,14 +5,14 @@
 #      el script pasa --project-ref directamente.
 #   3) Secretos (opcionales; la función ya trae orígenes conocidos y usa las claves
 #      que inyecta la plataforma):
-#        supabase secrets set AE_ALLOWED_ORIGINS="https://aguilaenvios.onrender.com,http://localhost:5173"
+#        supabase secrets set AE_ALLOWED_ORIGINS="https://aguila-envios-v1.onrender.com,http://localhost:5173"
 #        supabase secrets set AE_SECRET_KEY="sb_secret_..."   # solo si no usa SUPABASE_SECRET_KEYS
 #
 # Uso:  .\scripts\desplegar-funcion.ps1
 #       .\scripts\desplegar-funcion.ps1 -Origenes "https://mi-dominio.com,http://localhost:5173"
 #       .\scripts\desplegar-funcion.ps1 -Proyecto "otroref"
 param(
-  [string]$Origenes = "https://aguilaenvios.onrender.com,http://localhost:5173,http://127.0.0.1:5173",
+  [string]$Origenes = "https://aguila-envios-v1.onrender.com,http://localhost:5173,http://127.0.0.1:5173",
   [string]$Proyecto = "ifbexbcoujmdfgvryzfm"
 )
 
