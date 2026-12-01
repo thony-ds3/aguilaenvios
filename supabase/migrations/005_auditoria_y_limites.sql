@@ -96,7 +96,7 @@ begin
   end if;
 
   insert into public.auditoria (actor_id, actor_rol, accion, entidad, entidad_id, datos)
-  values (auth.uid(), public.mi_rol(), v_accion, tg_table_name, v_entidad_id, v_datos);
+  values (auth.uid(), public.mi_rol()::text, v_accion, tg_table_name, v_entidad_id, v_datos);
 
   if tg_op = 'DELETE' then
     return old;

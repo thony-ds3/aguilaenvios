@@ -159,7 +159,7 @@ grant execute on function public.vincular_guia_codigo(text) to authenticated;
 create or replace function public.proteger_guia_cliente() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_rol text := coalesce(public.mi_rol(), '');
+  v_rol text := coalesce(public.mi_rol()::text, '');
 begin
   if public.contexto_servidor() then
     if tg_op = 'DELETE' then

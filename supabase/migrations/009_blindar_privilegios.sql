@@ -48,8 +48,8 @@ grant execute on function public.contexto_servidor() to authenticated, service_r
 create or replace function public.proteger_perfil_privilegios() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_rol text := coalesce(public.mi_rol(), '');
-  v_recinto uuid := public.mi_recinto();
+  v_rol text := coalesce(public.mi_rol()::text, '');
+  v_recinto uuid := public.mi_recinto()::uuid;
 begin
   -- service_role / SQL Editor / conexiones internas
   if public.contexto_servidor() then
@@ -155,7 +155,7 @@ create trigger proteger_perfil_privilegios
 create or replace function public.proteger_ubicacion_chofer() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_rol text := coalesce(public.mi_rol(), '');
+  v_rol text := coalesce(public.mi_rol()::text, '');
 begin
   if public.contexto_servidor() then
     if tg_op = 'DELETE' then
@@ -195,8 +195,8 @@ create trigger proteger_ubicacion_chofer
 create or replace function public.proteger_viaje_chofer() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_rol text := coalesce(public.mi_rol(), '');
-  v_recinto uuid := public.mi_recinto();
+  v_rol text := coalesce(public.mi_rol()::text, '');
+  v_recinto uuid := public.mi_recinto()::uuid;
 begin
   if public.contexto_servidor() then
     if tg_op = 'DELETE' then
@@ -264,7 +264,7 @@ create trigger proteger_viaje_chofer
 create or replace function public.proteger_pago() returns trigger
 language plpgsql security definer set search_path = public as $$
 declare
-  v_rol text := coalesce(public.mi_rol(), '');
+  v_rol text := coalesce(public.mi_rol()::text, '');
 begin
   if public.contexto_servidor() then
     if tg_op = 'DELETE' then

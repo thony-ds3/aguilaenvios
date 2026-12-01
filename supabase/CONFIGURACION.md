@@ -18,9 +18,10 @@ Pasos que se hacen una sola vez en el panel de Supabase y con la CLI. Nada de es
 12. `migrations/012_correcciones_y_solicitudes.sql`: **obligatoria**. Numeración robusta de guías (secuencia + trigger `BEFORE INSERT`), índice único de `ubicaciones(chofer_id)` y tabla `solicitudes_ubicacion` (el cliente pide al chófer que comparta su GPS). Corrige el error 400 al crear la segunda guía.
 13. `migrations/013_cierre_proyecto.sql`: **[BE · BASE DE DATOS] versión 1.1, obligatoria para las funciones nuevas**. Ubicación opcional del recinto (`recintos.lat/lng`), historial de posiciones del chófer con retención de 30 días, función `distancia_km`, RPC `eta_mi_guia` (hora estimada de llegada para el cliente) e `indicadores_gestion` (pantalla Indicadores de gestión).
 14. `migrations/014_ubicaciones_cliente.sql`: **[BE · BASE DE DATOS] versión 1.1**. Tabla `ubicaciones_cliente` (una fila por cliente) para que el cliente comparta su propia ubicación con el chófer. Incluye RLS, Realtime y la función `puede_ver_ubicacion_cliente`.
-15. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
+15. `migrations/015_corregir_rol_enum.sql`: **[BE · BASE DE DATOS] obligatoria si aparece `22P02: invalid input value for enum rol_usuario: ""`**. En el proyecto real `mi_rol()` devuelve el enum `rol_usuario`; varias funciones hacían `coalesce(mi_rol(), '')` y eso intentaba convertir `''` al enum. Como el error ocurría al inicializar la variable (antes de comprobar service_role/SQL Editor), rompía a la vez la creación de guías, la edición de usuarios y el alta de cuentas desde la Edge Function. La migración fuerza `mi_rol()::text`, recrea todos los triggers afectados y deja `handle_new_user` tolerante a los metadatos.
+16. `datos_iniciales.sql`: recintos reales y primer superadmin (edita los textos en mayúsculas antes de ejecutar).
 
-Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–014 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
+Atajo: `npm run sql:todo` regenera `supabase/APLICAR_TODO.sql` con las migraciones 002–015 dentro de una sola transacción. Es la opción recomendada para el SQL Editor: si algo falla, no se aplica nada. Las migraciones numeradas siguen siendo la fuente de verdad.
 
 Después de aplicar todo, ejecuta `diagnostico_rls.sql` (solo lectura) en el SQL Editor. La sección 8 debe mostrar `existe = true` en todas las filas y las secciones 12 y 16 deben mostrar `true` en todas las columnas.
 
@@ -53,7 +54,7 @@ El script también lista perfiles huérfanos, funciones `SECURITY DEFINER` sin `
 
 Para probar o mostrar el sistema en un proyecto de Supabase aparte, usa `supabase/instalacion_nueva/` (instrucciones en su `LEEME.md`):
 
-- `01_INSTALACION_COMPLETA.sql` instala todo (esquema base reconstruido + 002–013) y **se detiene si la base ya tiene tablas**.
+- `01_INSTALACION_COMPLETA.sql` instala todo (esquema base reconstruido + 002–015) y **se detiene si la base ya tiene tablas**.
 - `02_datos_ensayo.sql` carga datos de prueba y **se detiene si hay datos que no son de ensayo**.
 - La app se arranca contra el ensayo con `npm run dev:ensayo` y `.env.ensayo.local`.
 
@@ -250,6 +251,19 @@ El error `POST /rest/v1/guias?select=* → 400` se corregía porque la columna `
 - Elimina el `default` de `numero` para evitar consumir la secuencia dos veces.
 - Garantiza defaults y `NOT NULL` en `fecha_recepcion` y `codigo_rastreo`.
 - Crea el índice único `ubicaciones_chofer_id_key` que necesita el upsert del GPS.
+
+### 6.4.1 Error `22P02: invalid input value for enum rol_usuario: ""` (migración 015)
+Si al crear una guía, editar un usuario o crear una cuenta aparece:
+
+```text
+22P02 invalid input value for enum rol_usuario: ""
+QUERY: coalesce(public.mi_rol(), '')
+CONTEXT: PL/pgSQL function proteger_perfil_privilegios() line 3
+```
+
+no es un dato del formulario: es el **tipo de retorno de `mi_rol()`**. En el proyecto real `mi_rol()` devuelve el enum `rol_usuario`; entonces `coalesce(mi_rol(), '')` resuelve el tipo por el enum e intenta convertir `''` a `rol_usuario` cuando no hay sesión. El fallo ocurre al inicializar la variable, antes de que la función compruebe si viene de `service_role` o del SQL Editor; por eso también devuelve `500 Database error creating new user` la Edge Function.
+
+Ejecuta **solo** `supabase/migrations/015_corregir_rol_enum.sql` en el SQL Editor (o `APLICAR_TODO.sql` completo). Al terminar, la verificación del final debe mostrar `patron_peligroso = false` en todas las funciones, `tgenabled = 'O'` en los triggers y el tipo real de `mi_rol()`. No hace falta redeployar la Edge Function: el fallo estaba en los triggers de la base.
 
 ### 6.5 Alta de personal por admin/superadmin
 La Edge Function `crear-usuario` valida:

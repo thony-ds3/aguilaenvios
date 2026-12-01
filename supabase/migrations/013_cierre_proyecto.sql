@@ -355,7 +355,7 @@ create or replace function public.indicadores_gestion(
 ) returns jsonb
 language plpgsql stable security definer set search_path = public, pg_temp as $$
 declare
-  v_rol text := public.mi_rol();
+  v_rol text := public.mi_rol()::text;
   v_recinto uuid;
   v_todos boolean := false;
   v_recibidas jsonb;
