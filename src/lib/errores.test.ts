@@ -32,6 +32,22 @@ describe('traducirError', () => {
     );
   });
 
+  it('distingue el enum rol_usuario de un UUID vacío (ambos son 22P02)', () => {
+    expect(
+      traducirError({
+        code: '22P02',
+        message: 'invalid input value for enum rol_usuario: ""',
+      }),
+    ).toContain('migración 015');
+
+    expect(
+      traducirError({
+        code: '22P02',
+        message: 'invalid input syntax for type uuid: ""',
+      }),
+    ).toContain('UUID');
+  });
+
   it('deja pasar las excepciones escritas en español', () => {
     expect(traducirError(new Error('Tu envío todavía no está en ruta'))).toBe(
       'Tu envío todavía no está en ruta',

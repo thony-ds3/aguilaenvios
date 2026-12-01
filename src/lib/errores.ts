@@ -121,6 +121,19 @@ export function traducirError(error: unknown): string {
   }
 
   const codigo = leerCodigo(error);
+
+  // 22P02 es demasiado genérico: un UUID vacío y un enum con "" producen el mismo
+  // código. Se muestra la causa real para no perder tiempo adivinando.
+  if (codigo === '22P02') {
+    if (/enum\s+rol_usuario/i.test(texto)) {
+      return 'La base de datos todavía tiene un trigger con el enum rol_usuario. Ejecuta la migración 015 (supabase/migrations/015_corregir_rol_enum.sql) en Supabase.';
+    }
+    if (/type\s+uuid/i.test(texto)) {
+      return 'Un campo de identificación (UUID) llegó vacío o inválido. Recarga la página e inténtalo de nuevo.';
+    }
+    return `Formato inválido en la base de datos: ${texto}`;
+  }
+
   if (codigo && MAPA_CODIGOS[codigo]) return MAPA_CODIGOS[codigo];
 
   const encontrado = MAPA.find(([clave]) => texto.includes(clave));
