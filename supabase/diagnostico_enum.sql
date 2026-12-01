@@ -154,6 +154,7 @@ begin
       from pg_proc p
       join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public'
+        and p.proname <> 'ae_diagnostico_015'  -- se excluye a sí misma (contiene los patrones como texto)
         and (
           strpos(p.prosrc, 'coalesce(public.mi_rol(), '''')') > 0
           or strpos(p.prosrc, 'coalesce(mi_rol(), '''')') > 0
@@ -166,6 +167,7 @@ begin
       from pg_proc p
       join pg_namespace n on n.oid = p.pronamespace
       where n.nspname = 'public' and p.prosrc ilike '%::rol_usuario%'
+        and p.proname <> 'ae_diagnostico_015'  -- se excluye a sí misma
     ), '[]'::jsonb),
 
     'triggers_guias', coalesce((
