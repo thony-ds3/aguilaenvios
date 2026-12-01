@@ -7,16 +7,15 @@
 // La función se despliega con --no-verify-jwt y valida aquí mismo la sesión de quien llama
 // (la pasarela de Supabase no acepta las claves nuevas sb_publishable_ como JWT).
 //
-// Endurecimiento (auditoría 10, 11, 14, 15):
+// Endurecimiento:
 //   - CORS con lista blanca (AE_ALLOWED_ORIGINS).
-//   - [BE · SERVIDOR (Edge Function)] v1.1: la lista blanca se aplica en el servidor (403 antes
-//     de procesar nada) y las respuestas reflejan el origen que pregunta, para que el navegador
-//     pueda MOSTRAR el motivo. Antes, un origen no listado recibía un permiso CORS para otro
-//     origen, el navegador bloqueaba la respuesta y la app solo decía «No se pudo conectar».
+//   - Clave secreta validada contra el Admin API antes de crear usuarios.
+//   - email_confirm: false para evitar problemas de SMTP.
 //   - Límite de altas por cuenta y por hora (tabla limites_acciones, migración 005).
 //   - Bitácora en `auditoria` (migración 005).
 //   - Contraseña temporal: el usuario debe cambiarla al ingresar (debe_cambiar_clave).
 //   - Política de contraseñas reforzada, igual que en el navegador (src/lib/clave.ts).
+//   - Cuerpo leído como texto primero para evitar error 'Body can not be decoded as form data'.
 import { createClient } from 'npm:@supabase/supabase-js@2';
 
 const METODOS = 'POST, OPTIONS';
@@ -62,7 +61,7 @@ function origenesPermitidos(): string[] {
   const conocidos = [
     'http://localhost:5173',
     'http://127.0.0.1:5173',
-    'https://aguila-envios-v1.onrender.com',
+    'https://aguilaenvios.onrender.com',
   ];
   return [...new Set([...configurados, ...conocidos])];
 }
@@ -75,9 +74,8 @@ function esOrigenPermitido(origen: string | null): boolean {
   return /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/i.test(origen);
 }
 
-// [BE · SERVIDOR (Edge Function)] v1.1: se refleja el origen que pregunta. No abre la función:
-// un origen fuera de la lista blanca recibe 403 en el POST antes de leer el cuerpo o la sesión,
-// y la sesión viaja en la cabecera Authorization (no en cookies), que otra página no puede leer.
+// [BE · SERVIDOR (Edge Function)] v1.1: se refleja el origen en las cabeceras CORS.
+// Un origen fuera de la lista blanca recibe 403 en el POST antes de leer el cuerpo o la sesión.
 function cabecerasCors(origen: string | null): Record<string, string> {
   const permitido = origen ?? origenesPermitidos()[0] ?? 'null';
   return {
@@ -181,11 +179,24 @@ function factoresDe(respuesta: unknown): Array<{ status?: string }> {
   return [];
 }
 
+// Verifica que la clave secreta sea válida haciendo una llamada simple al Admin API.
+async function verificarClaveSecreta(admin: any): Promise<{ valido: boolean; mensaje: string }> {
+  try {
+    const { data, error } = await admin.auth.admin.listUsers({ page: 1, per_page: 1 });
+    if (error) {
+      return { valido: false, mensaje: `Clave secreta inválida: ${error.message}` };
+    }
+    return { valido: true, mensaje: 'Clave secreta válida' };
+  } catch (e: any) {
+    return { valido: false, mensaje: `Error verificando clave secreta: ${e?.message ?? String(e)}` };
+  }
+}
+
 Deno.serve(async (req: Request): Promise<Response> => {
   const origen = req.headers.get('Origin');
 
   // 0) CORS. La consulta previa (OPTIONS) siempre se contesta, para que el navegador llegue al
-  //    POST y pueda leer el motivo si se rechaza. [BE · SERVIDOR (Edge Function)] v1.1
+  //    POST y pueda leer el motivo si se rechaza.
   if (req.method === 'OPTIONS') return new Response('ok', { headers: cabecerasCors(origen) });
 
   //    Solo orígenes de la lista blanca (y cualquier puerto local en desarrollo). Sin cabecera
@@ -194,9 +205,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   if (origen && !esOrigenPermitido(origen)) {
     return responder(
       403,
-      {
-        error: `Origen no autorizado (${origen}). Agrégalo a AE_ALLOWED_ORIGINS con: .\\scripts\\desplegar-funcion.ps1 -Origenes "${origen},https://aguila-envios-v1.onrender.com"`,
-      },
+      { error: `Origen no autorizado: ${origen}. Agrégalo a AE_ALLOWED_ORIGINS.` },
       origen,
     );
   }
@@ -212,7 +221,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       500,
       {
         error:
-          'La función no tiene configurada la clave secreta del servidor. Ejecuta: supabase secrets set AE_SECRET_KEY=sb_secret_... --project-ref <ref>',
+          'AE_SECRET_KEY no configurada. Ejecuta: supabase secrets set AE_SECRET_KEY=sb_secret_... --project-ref ',
       },
       origen,
     );
@@ -222,12 +231,18 @@ Deno.serve(async (req: Request): Promise<Response> => {
       500,
       {
         error:
-          'La función tiene configurada una clave pública (publishable/anon) en lugar de la secreta. Configura AE_SECRET_KEY con una clave sb_secret_...',
+          'AE_SECRET_KEY es una clave pública (publishable/anon) en lugar de la secreta. Configura AE_SECRET_KEY con una clave sb_secret_...',
       },
       origen,
     );
   }
   const admin = createClient(url, secreta, { auth: { autoRefreshToken: false, persistSession: false } });
+
+  // Verifica que la clave secreta funcione con el Admin API antes de crear usuarios.
+  const claveValida = await verificarClaveSecreta(admin);
+  if (!claveValida.valido) {
+    return responder(500, { error: claveValida.mensaje }, origen);
+  }
 
   // 1) ¿Quién llama? Se valida su sesión con Supabase Auth
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
@@ -288,9 +303,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     if (error && error.code !== '42P01') console.error('limites_acciones', error.message);
   };
 
-  // 4) Datos del usuario nuevo (se validan otra vez en el servidor)
-  //    Se lee como texto primero porque req.json() falla si el Content-Type
-  //    no es application/json (por ejemplo, si el cliente envía form-data por error).
+  // 4) Datos del usuario nuevo (se leen como texto primero para evitar error de form data)
   let cuerpoTexto = '';
   try {
     cuerpoTexto = await req.text();
@@ -311,6 +324,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
       origen,
     );
   }
+
   const nombres = texto(cuerpo.nombres);
   const apellidos = texto(cuerpo.apellidos);
   const telefono = texto(cuerpo.telefono);
@@ -349,6 +363,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
 
   // 6) Crear la cuenta (el trigger handle_new_user crea el perfil como cliente)
   //    `debe_cambiar_clave` hace que la app exija una contraseña personal al ingresar.
+  //    email_confirm: false para evitar problemas de SMTP si no está configurado.
   const { data: creado, error: errorCrear } = await admin.auth.admin.createUser({
     email: correo,
     password: clave,
@@ -422,9 +437,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
     return responder(
       400,
       {
-        error: `No se pudo asignar el rol o el recinto. No se creó la cuenta.${
-          errorPerfilNuevo?.message ? ` Detalle: ${errorPerfilNuevo.message}` : ''
-        }`,
+        error: `No se pudo asignar el rol o el recinto. No se creó la cuenta.${errorPerfilNuevo?.message ? ` Detalle: ${errorPerfilNuevo.message}` : ''}`,
       },
       origen,
     );
