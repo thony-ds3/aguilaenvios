@@ -352,7 +352,7 @@ Deno.serve(async (req: Request): Promise<Response> => {
   const { data: creado, error: errorCrear } = await admin.auth.admin.createUser({
     email: correo,
     password: clave,
-    email_confirm: true,
+    email_confirm: false,
     user_metadata: {
       full_name: nombres,
       apellidos,
